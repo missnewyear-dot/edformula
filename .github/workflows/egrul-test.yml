@@ -1,0 +1,255 @@
+
+name: EGRUL Connection Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      inn:
+        description: "ИНН контрагента"
+        required: true
+        type: string
+        default: "7716586011"
+
+permissions:
+  contents: read
+
+jobs:
+  test-egrul:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+
+      - name: Test EGRUL connection
+        env:
+          COMPANY_INN: ${{ inputs.inn }}
+
+        run: |
+          python3 <<'PYTHON'
+          import json
+          import os
+          import re
+          import time
+          import urllib.request
+          import urllib.parse
+          import http.cookiejar
+
+          BASE = "https://egrul.nalog.ru"
+          ORIGIN = "https://missnewyear-dot.github.io"
+
+          inn = os.environ["COMPANY_INN"].strip()
+
+          if not re.fullmatch(r"[0-9]{10}", inn):
+              raise RuntimeError("Требуется ИНН юридического лица")
+
+          cookies = http.cookiejar.CookieJar()
+
+          opener = urllib.request.build_opener(
+              urllib.request.HTTPCookieProcessor(cookies)
+          )
+
+          def request(path, data=None, ajax=True):
+
+              headers = {
+                  "User-Agent": "Edformula-Prototype/0.4",
+                  "Referer": BASE + "/index.html",
+                  "Accept": "*/*"
+              }
+
+              if ajax:
+                  headers["X-Requested-With"] = "XMLHttpRequest"
+
+              if data is not None:
+
+                  data = urllib.parse.urlencode(data).encode()
+
+                  headers["Content-Type"] = (
+                      "application/x-www-form-urlencoded"
+                  )
+
+              req = urllib.request.Request(
+                  BASE + path,
+                  data=data,
+                  headers=headers
+              )
+
+              with opener.open(req, timeout=30) as response:
+                  return response.read()
+
+          def get_json(path, data=None):
+
+              result = json.loads(request(path, data))
+
+              if result.get("captchaRequired"):
+                  raise RuntimeError(
+                      "ФНС требует CAPTCHA. "
+                      "Автоматический запрос остановлен."
+                  )
+
+              return result
+
+          print("=" * 50)
+          print("ПРОВЕРКА ПОДКЛЮЧЕНИЯ ЕГРЮЛ")
+          print("=" * 50)
+          print("ИНН:", inn)
+
+          # 1. Открываем официальный сервис
+
+          request("/index.html", ajax=False)
+
+          print("Сайт ФНС доступен")
+
+          # 2. Выполняем поиск организации
+
+          result = get_json("/", {
+              "query": inn,
+              "region": "",
+              "page": "",
+              "PreventChromeAutocomplete": ""
+          })
+
+          token = result.get("t")
+
+          if not token:
+              raise RuntimeError(
+                  "ФНС не вернула идентификатор поиска"
+              )
+
+          print("Запрос поиска принят")
+
+          # 3. Получаем результаты поиска
+
+          rows = None
+
+          for attempt in range(5):
+
+              time.sleep(2)
+
+              result = get_json(
+                  "/search-result/" +
+                  urllib.parse.quote(token, safe="")
+              )
+
+              if isinstance(result.get("rows"), list):
+                  rows = result["rows"]
+                  break
+
+          if rows is None:
+              raise RuntimeError(
+                  "Результат поиска не получен"
+              )
+
+          print("Найдено записей:", len(rows))
+
+          matches = [
+              row for row in rows
+              if str(row.get("i", "")) == inn
+          ]
+
+          if len(matches) != 1:
+              raise RuntimeError(
+                  "Не получена однозначная запись по ИНН"
+              )
+
+          company = matches[0]
+
+          print("Организация:", company.get("c", "Нет данных"))
+          print("ИНН:", company.get("i", "Нет данных"))
+          print("ОГРН:", company.get("o", "Нет данных"))
+          print("КПП:", company.get("p", "Нет данных"))
+          print("Доступные поля:", ", ".join(sorted(company)))
+
+          # 4. Проверяем получение выписки
+
+          pdf_token = company.get("t")
+
+          if not pdf_token:
+              raise RuntimeError(
+                  "Идентификатор выписки не получен"
+              )
+
+          pdf_token = urllib.parse.quote(
+              pdf_token,
+              safe=""
+          )
+
+          get_json("/vyp-request/" + pdf_token)
+
+          print("Запрос выписки отправлен")
+
+          # 5. Проверяем готовность выписки
+
+          ready = False
+
+          for attempt in range(10):
+
+              time.sleep(3)
+
+              status = get_json(
+                  "/vyp-status/" + pdf_token
+              )
+
+              if status.get("status") == "ready":
+                  ready = True
+                  break
+
+          if not ready:
+              raise RuntimeError(
+                  "Выписка не сформирована "
+                  "за отведенное время"
+              )
+
+          # 6. Получаем PDF
+
+          pdf = request(
+              "/vyp-download/" + pdf_token
+          )
+
+          if not pdf.startswith(b"%PDF-"):
+              raise RuntimeError(
+                  "Полученный документ не является PDF"
+              )
+
+          print("Выписка успешно получена")
+          print("Размер PDF:", len(pdf), "байт")
+
+          # 7. Проверяем возможность запросов из браузера
+
+          print("=" * 50)
+          print("ПРОВЕРКА CORS")
+
+          try:
+
+              req = urllib.request.Request(
+                  BASE + "/index.html",
+                  headers={"Origin": ORIGIN}
+              )
+
+              with urllib.request.urlopen(
+                  req,
+                  timeout=15
+              ) as response:
+
+                  cors = response.headers.get(
+                      "Access-Control-Allow-Origin"
+                  )
+
+              print(
+                  "Access-Control-Allow-Origin:",
+                  cors or "Не указан"
+              )
+
+              print(
+                  "Это предварительная проверка. "
+                  "Доступность поисковых запросов "
+                  "из браузера требует отдельного теста."
+              )
+
+          except Exception as error:
+              print("CORS не проверен:", str(error))
+
+          print("=" * 50)
+          print("ДИАГНОСТИКА ЕГРЮЛ ЗАВЕРШЕНА")
+          print("=" * 50)
+
+          PYTHON
