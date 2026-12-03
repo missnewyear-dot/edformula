@@ -1,35 +1,49 @@
 
 import time
 import threading
+import math
 
+from collections import OrderedDict, deque
 from flask import Flask, jsonify, request
-from egrul import get_company, EgrulError
+from egrul import get_company, EgrulError, validate_inn
+
 
 app = Flask(__name__)
-
 app.json.ensure_ascii = False
 
-VERSION = "0.6-test"
+VERSION = "0.6-api"
 
-ALLOWED_ORIGIN = (
-    "https://missnewyear-dot.github.io"
-)
+ALLOWED_ORIGIN = "https://missnewyear-dot.github.io"
 
 TEST_INN = "7716586011"
 
-test_lock = threading.Lock()
 
-test_cache = {
-    "expires": 0,
-    "data": None,
-    "status": 200
-}
+# ==================================================
+# 1. НАСТРОЙКИ ЗАЩИТЫ И КЕШИРОВАНИЯ
+# ==================================================
+
+CACHE_TTL = 300
+ERROR_TTL = 30
+MAX_CACHE_SIZE = 100
+
+RATE_WINDOW = 600
+RATE_LIMIT = 20
+
+cache = OrderedDict()
+request_times = deque()
+
+state_lock = threading.Lock()
+busy = False
 
 
-# Разрешаем запросы от нашего сайта
+# ==================================================
+# 2. РАЗРЕШЕНИЕ ЗАПРОСОВ ОТ НАШЕГО САЙТА
+# ==================================================
 
 @app.after_request
 def add_headers(response):
+
+    response.vary.add("Origin")
 
     if request.headers.get("Origin") == ALLOWED_ORIGIN:
 
@@ -37,71 +51,196 @@ def add_headers(response):
             "Access-Control-Allow-Origin"
         ] = ALLOWED_ORIGIN
 
-        response.headers["Vary"] = "Origin"
-
     response.headers["Cache-Control"] = "no-store"
 
     return response
 
 
-# Главная страница сервера
+# ==================================================
+# 3. ИНФОРМАЦИЯ О СЕРВЕРЕ
+# ==================================================
 
 @app.get("/")
 def home():
 
     return jsonify({
+
         "service": "Единая формула",
+
         "version": VERSION,
+
         "status": "online",
+
         "health": "/health",
-        "egrulTest": "/test-egrul"
+
+        "egrulTest": "/test-egrul",
+
+        "egrulApi": "/api/egrul/{inn}"
+
     })
 
-
-# Проверка доступности сервера
 
 @app.get("/health")
 def health():
 
     return jsonify({
+
         "status": "ok",
+
         "version": VERSION
+
     })
 
 
-# Диагностика подключения к ФНС
+# ==================================================
+# 4. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+# ==================================================
 
-@app.get("/test-egrul")
-def test_egrul():
+def error_response(message, code, retry_after=None):
 
-    if not test_lock.acquire(blocking=False):
+    response = jsonify({
 
-        return jsonify({
-            "status": "busy",
-            "message": "Проверка уже выполняется"
-        }), 429
+        "status": "error",
+
+        "message": message
+
+    })
+
+    response.status_code = code
+
+    if retry_after is not None:
+
+        response.headers["Retry-After"] = str(
+            retry_after
+        )
+
+    return response
+
+
+# ==================================================
+# 5. ПРОВЕРКА КОНТРАГЕНТА ПО ИНН
+# ==================================================
+
+def lookup_company(inn):
+
+    global busy
+
+    inn = inn.strip()
+
+    if not validate_inn(inn):
+
+        return error_response(
+            "Некорректный ИНН юридического лица",
+            400
+        )
+
+    started = time.monotonic()
+
+    # Проверяем кеш и ограничения запросов
+
+    with state_lock:
+
+        now = time.monotonic()
+
+        expired = [
+            key for key, value in cache.items()
+            if value["expires"] <= now
+        ]
+
+        for key in expired:
+            del cache[key]
+
+        if inn in cache:
+
+            entry = cache[inn]
+
+            cache.move_to_end(inn)
+
+            return jsonify({
+
+                **entry["data"],
+
+                "cached": True,
+
+                "elapsedSeconds": round(
+                    time.monotonic() - started, 2
+                )
+
+            }), entry["status"]
+
+        if busy:
+
+            return error_response(
+
+                "Сервер уже получает сведения ФНС. "
+                "Повторите запрос немного позже.",
+
+                429,
+
+                5
+
+            )
+
+        while (
+            request_times
+            and request_times[0] <= now - RATE_WINDOW
+        ):
+
+            request_times.popleft()
+
+        if len(request_times) >= RATE_LIMIT:
+
+            retry_after = max(
+                1,
+                math.ceil(
+                    request_times[0] + RATE_WINDOW - now
+                )
+            )
+
+            return error_response(
+
+                "Достигнут временный лимит "
+                "запросов к ФНС.",
+
+                429,
+
+                retry_after
+
+            )
+
+        busy = True
+        request_times.append(now)
+
+    # Получаем и обрабатываем выписку
 
     try:
 
-        if time.monotonic() < test_cache["expires"]:
-
-            return jsonify({
-                **test_cache["data"],
-                "cached": True
-            }), test_cache["status"]
-
-        started = time.monotonic()
-
         try:
 
-            data = get_company(TEST_INN)
+            data = get_company(inn)
+
+            if data.get("inn") != inn:
+
+                raise EgrulError(
+                    "ИНН полученной выписки не совпадает"
+                )
+
+            if data.get("pdfReceived") is not True:
+
+                raise EgrulError(
+                    "Получение выписки не подтверждено"
+                )
 
             result = {
+
                 "status": "success",
-                "elapsedSeconds": round(
+
+                "company": data,
+
+                "sourceElapsedSeconds": round(
                     time.monotonic() - started, 2
-                ),
-                "company": data
+                )
+
             }
 
             status = 200
@@ -109,35 +248,95 @@ def test_egrul():
         except EgrulError as error:
 
             result = {
+
                 "status": "error",
+
                 "message": str(error)
+
             }
 
             status = 502
 
-        except Exception:
+        except Exception as error:
+
+            app.logger.warning(
+                "EGRUL error: %s",
+                type(error).__name__
+            )
 
             result = {
+
                 "status": "error",
+
                 "message": (
-                    "Не удалось получить ответ ФНС"
+                    "Не удалось получить или "
+                    "обработать сведения ФНС"
                 )
+
             }
 
             status = 502
 
-        test_cache.update({
-            "expires": time.monotonic() + (
-                300 if status == 200 else 60
-            ),
-            "data": result,
-            "status": status
-        })
+        # Временно сохраняем результат
+
+        with state_lock:
+
+            cache[inn] = {
+
+                "expires": time.monotonic() + (
+                    CACHE_TTL
+                    if status == 200
+                    else ERROR_TTL
+                ),
+
+                "data": result,
+
+                "status": status
+
+            }
+
+            cache.move_to_end(inn)
+
+            while len(cache) > MAX_CACHE_SIZE:
+
+                cache.popitem(last=False)
 
         return jsonify({
+
             **result,
-            "cached": False
+
+            "cached": False,
+
+            "elapsedSeconds": round(
+                time.monotonic() - started, 2
+            )
+
         }), status
 
     finally:
-        test_lock.release()
+
+        with state_lock:
+            busy = False
+
+
+# ==================================================
+# 6. API ДЛЯ ПРОИЗВОЛЬНОГО ИНН
+# ==================================================
+
+@app.get("/api/egrul/<inn>")
+def egrul_api(inn):
+
+    return lookup_company(inn)
+
+
+# ==================================================
+# 7. СОХРАНЯЕМ СТАРЫЙ ДИАГНОСТИЧЕСКИЙ АДРЕС
+# ==================================================
+
+@app.get("/test-egrul")
+def test_egrul():
+
+    return lookup_company(TEST_INN)
+
+
+# КОНЕЦ МОДУЛЯ
