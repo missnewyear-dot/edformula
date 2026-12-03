@@ -8,25 +8,27 @@ on:
         description: "Ссылка на ZIP-архив ФНС"
         required: true
         type: string
+        default: "https://file.nalog.ru/opendata/7707329152-debtam/data-20261125-structure-20181201.zip"
 
 permissions:
   contents: read
 
 jobs:
-  inspect-fns:
+  build-fns:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
+
       - name: Download FNS database
         env:
           FNS_URL: ${{ inputs.archive_url }}
 
         run: |
-          echo "Проверка ссылки ФНС"
+          echo "Загрузка базы ФНС"
 
           if [[ ! "$FNS_URL" =~ ^https://file\.nalog\.ru/opendata/7707329152-debtam/data-[0-9]+-structure-[0-9]+\.zip$ ]]; then
-            echo "Ошибка: неверная ссылка на архив ФНС"
+            echo "Ошибка: неверная ссылка ФНС"
             exit 1
           fi
 
@@ -38,77 +40,351 @@ jobs:
             "$FNS_URL" \
             --output fns_debts.zip
 
-          echo "Архив скачан"
           ls -lh fns_debts.zip
 
-      - name: Inspect database
+      - name: Build FNS database
         run: |
           python3 <<'PYTHON'
+          import json
           import zipfile
-          import os
+          import sqlite3
+          import re
           import xml.etree.ElementTree as ET
 
-          path = "fns_debts.zip"
+          from pathlib import Path
+          from decimal import Decimal
+          from datetime import datetime, timezone
 
-          with zipfile.ZipFile(path) as archive:
+          OUTPUT = Path("fns_database")
+          OUTPUT.mkdir(exist_ok=True)
 
-              files = [
-                  f for f in archive.infolist()
-                  if f.filename.lower().endswith(".xml")
+          SOURCE = Path("fns_debts.zip")
+
+          db = sqlite3.connect("temporary.sqlite")
+
+          db.execute("""
+              CREATE TABLE companies (
+                  inn TEXT PRIMARY KEY,
+                  shard TEXT NOT NULL,
+                  record TEXT NOT NULL
+              )
+          """)
+
+          documents_count = 0
+          payments_count = 0
+          dates = set()
+          document_dates = set()
+
+          def money(value):
+              if value is None:
+                  raise ValueError("Отсутствует денежная сумма")
+
+              amount = Decimal(value) * 100
+
+              if (
+                  not amount.is_finite()
+                  or amount < 0
+                  or amount != amount.to_integral_value()
+              ):
+                  raise ValueError(
+                      "Некорректная денежная сумма: " + value
+                  )
+
+              if amount > 9007199254740991:
+                  raise ValueError("Сумма превышает допустимый предел")
+
+              return int(amount)
+
+          def write_json(path, data):
+              with path.open("w", encoding="utf-8") as file:
+                  json.dump(
+                      data,
+                      file,
+                      ensure_ascii=False,
+                      separators=(",", ":")
+                  )
+
+          with zipfile.ZipFile(SOURCE) as archive:
+
+              xml_files = [
+                  info for info in archive.infolist()
+                  if info.filename.lower().endswith(".xml")
               ]
 
-              if not files:
-                  raise RuntimeError("В архиве нет XML-файлов")
+              if not xml_files:
+                  raise RuntimeError("В архиве отсутствуют XML")
 
-              print("=" * 50)
-              print("БАЗА ДАННЫХ ФНС")
-              print("=" * 50)
+              files_count = len(xml_files)
 
-              print("Размер архива:",
-                    round(os.path.getsize(path) / 1024**2, 2),
-                    "МБ")
+              print("Найдено XML-файлов:", files_count)
 
-              print("Количество XML-файлов:",
-                    len(files))
+              for number, info in enumerate(xml_files, 1):
 
-              print("Размер после распаковки:",
-                    round(sum(f.file_size for f in files) / 1024**2, 2),
-                    "МБ")
+                  with archive.open(info) as xml:
+                      root = ET.parse(xml).getroot()
 
-              print("Первый файл:",
-                    files[0].filename)
+                  if root.tag != "Файл":
+                      raise RuntimeError("Неизвестный формат XML")
 
-              with archive.open(files[0]) as xml:
-                  root = ET.parse(xml).getroot()
+                  if root.get("ТипИнф") != "ОТКРДАННЫЕ6":
+                      raise RuntimeError("Неверный тип выгрузки")
 
-              documents = root.findall("Документ")
+                  documents = root.findall("Документ")
 
-              if not documents:
-                  raise RuntimeError("Не найдены записи организаций")
+                  if int(root.get("КолДок")) != len(documents):
+                      raise RuntimeError("Количество записей не совпадает")
 
-              first = documents[0]
-              company = first.find("СведНП")
+                  for document in documents:
 
-              if company is None:
-                  raise RuntimeError("Не найден блок СведНП")
+                      company = document.find("СведНП")
 
-              print("Организаций в первом XML:",
-                    len(documents))
+                      if company is None:
+                          raise RuntimeError("Отсутствуют сведения об организации")
 
-              print("Дата сведений:",
-                    first.get("ДатаСост"))
+                      inn = company.get("ИННЮЛ", "")
+                      name = company.get("НаимОрг", "")
 
-              print("Дата документа:",
-                    first.get("ДатаДок"))
+                      if not re.fullmatch(r"\d{10}", inn):
+                          raise RuntimeError("Некорректный ИНН: " + inn)
 
-              print("Первый ИНН:",
-                    company.get("ИННЮЛ"))
+                      if not name:
+                          raise RuntimeError("Отсутствует наименование")
 
-              print("Первое наименование:",
-                    company.get("НаимОрг"))
+                      as_of = document.get("ДатаСост")
+                      document_date = document.get("ДатаДок")
 
-              print("=" * 50)
-              print("Диагностика завершена успешно")
-              print("=" * 50)
+                      datetime.strptime(as_of, "%d.%m.%Y")
+                      datetime.strptime(document_date, "%d.%m.%Y")
+
+                      dates.add(as_of)
+                      document_dates.add(document_date)
+
+                      items = []
+
+                      for payment in document.findall("СведНедоим"):
+
+                          item = {
+                              "tax": payment.get("НаимНалог", ""),
+                              "arrears": money(payment.get("СумНедНалог")),
+                              "penalties": money(payment.get("СумПени")),
+                              "fines": money(payment.get("СумШтраф")),
+                              "total": money(payment.get("ОбщСумНедоим"))
+                          }
+
+                          if not item["tax"]:
+                              raise RuntimeError("Не указан вид платежа")
+
+                          expected = (
+                              item["arrears"]
+                              + item["penalties"]
+                              + item["fines"]
+                          )
+
+                          if expected != item["total"]:
+                              raise RuntimeError(
+                                  "Несовпадение сумм для ИНН " + inn
+                              )
+
+                          items.append(item)
+                          payments_count += 1
+
+                      if not items:
+                          raise RuntimeError("Нет платежей для ИНН " + inn)
+
+                      record = {
+                          "name": name,
+                          "asOf": as_of,
+                          "documentDate": document_date,
+                          "sourceFile": info.filename,
+                          "items": items
+                      }
+
+                      try:
+                          db.execute(
+                              "INSERT INTO companies VALUES (?, ?, ?)",
+                              (
+                                  inn,
+                                  inn[-3:],
+                                  json.dumps(
+                                      record,
+                                      ensure_ascii=False,
+                                      separators=(",", ":")
+                                  )
+                              )
+                          )
+
+                      except sqlite3.IntegrityError:
+                          raise RuntimeError("Повторяющийся ИНН: " + inn)
+
+                      documents_count += 1
+
+                  db.commit()
+
+                  if number % 100 == 0 or number == files_count:
+
+                      print(
+                          "Обработано файлов:",
+                          number,
+                          "из",
+                          files_count,
+                          "| Организаций:",
+                          documents_count,
+                          flush=True
+                      )
+
+          if not documents_count:
+              raise RuntimeError("База оказалась пустой")
+
+          if len(dates) != 1 or len(document_dates) != 1:
+              raise RuntimeError("В архиве обнаружены разные даты сведений")
+
+          print("Создание поискового индекса")
+
+          db.execute(
+              "CREATE INDEX shard_index ON companies(shard)"
+          )
+
+          db.commit()
+
+          as_of = next(iter(dates))
+          document_date = next(iter(document_dates))
+
+          exported_count = 0
+          largest_shard = 0
+
+          for number in range(1000):
+
+              shard = str(number).zfill(3)
+
+              records = {
+                  inn: json.loads(record)
+                  for inn, record in db.execute(
+                      """
+                      SELECT inn, record
+                      FROM companies
+                      WHERE shard = ?
+                      """,
+                      (shard,)
+                  )
+              }
+
+              exported_count += len(records)
+
+              path = OUTPUT / (shard + ".json")
+
+              write_json(
+                  path,
+                  {
+                      "version": 1,
+                      "scope": "archive",
+                      "unit": "kopecks",
+                      "shard": shard,
+                      "asOf": as_of,
+                      "documentDate": document_date,
+                      "count": len(records),
+                      "records": records
+                  }
+              )
+
+              largest_shard = max(
+                  largest_shard,
+                  path.stat().st_size
+              )
+
+          if exported_count != documents_count:
+              raise RuntimeError("Количество выгруженных записей не совпадает")
+
+          manifest = {
+              "version": 1,
+              "source": "ФНС России",
+              "dataset": "7707329152-debtam",
+              "scope": "archive",
+              "unit": "kopecks",
+              "asOf": as_of,
+              "documentDate": document_date,
+              "organizations": documents_count,
+              "payments": payments_count,
+              "xmlFiles": files_count,
+              "shards": 1000,
+              "generatedAt": datetime.now(timezone.utc).isoformat()
+          }
+
+          write_json(
+              OUTPUT / "manifest.json",
+              manifest
+          )
+
+          total_size = sum(
+              path.stat().st_size
+              for path in OUTPUT.glob("*.json")
+          )
+
+          db.close()
+
+          print("=" * 50)
+          print("БАЗА ФНС УСПЕШНО СФОРМИРОВАНА")
+          print("=" * 50)
+          print("XML-файлов:", files_count)
+          print("Уникальных организаций:", documents_count)
+          print("Записей о платежах:", payments_count)
+          print("Частей базы:", 1000)
+          print("Дата сведений:", as_of)
+          print("Дата документа:", document_date)
+
+          print(
+              "Общий размер JSON:",
+              round(total_size / 1024**2, 2),
+              "МБ"
+          )
+
+          print(
+              "Максимальный размер одной части:",
+              round(largest_shard / 1024**2, 2),
+              "МБ"
+          )
+
+          print("=" * 50)
+
+          test_inn = "7716586011"
+
+          test_path = OUTPUT / (test_inn[-3:] + ".json")
+
+          with test_path.open(encoding="utf-8") as file:
+              test_data = json.load(file)
+
+          test_record = test_data["records"].get(test_inn)
+
+          if test_record is None:
+              raise RuntimeError("Контрольная организация не найдена")
+
+          total = sum(
+              item["total"]
+              for item in test_record["items"]
+          )
+
+          print("КОНТРОЛЬНАЯ ПРОВЕРКА")
+          print("ИНН:", test_inn)
+          print("Организация:", test_record["name"])
+          print("Задолженность:", Decimal(total) / 100, "руб.")
+
+          if as_of == "01.11.2026":
+              if total != 368422446:
+                  raise RuntimeError("Контрольная сумма не совпадает")
+
+          print("Контрольная проверка пройдена")
+
+          if total_size > 900000000:
+              raise RuntimeError(
+                  "База превышает выбранный предел для прототипа"
+              )
 
           PYTHON
+
+      - name: Save prepared database
+        uses: actions/upload-artifact@v7
+        with:
+          name: fns-database
+          path: fns_database/
+          retention-days: 1
+          compression-level: 6
+          if-no-files-found: error
