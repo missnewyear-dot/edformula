@@ -1,0 +1,177 @@
+
+name: Publish Edformula
+
+on:
+  workflow_dispatch:
+
+  workflow_run:
+    workflows: ["FNS Database Update"]
+    branches: [main]
+    types: [completed]
+
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - check.js
+      - fns_debts.json
+
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+
+      - name: Checkout application
+        uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Find latest FNS database
+        id: database
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+        run: |
+          RUN_ID=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/fns-update.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')
+
+          if [ -z "$RUN_ID" ]; then
+            echo "Успешная сборка базы не найдена"
+            exit 1
+          fi
+
+          echo "Найдена сборка базы: $RUN_ID"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Download prepared FNS database
+        uses: actions/download-artifact@v8
+        with:
+          name: fns-database
+          path: site/fns_database
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.database.outputs.run_id }}
+
+      - name: Prepare application
+        run: |
+          mkdir -p site
+
+          cp index.html site/
+          cp check.js site/
+          cp fns_debts.json site/
+
+          touch site/.nojekyll
+
+          echo "Файлы приложения подготовлены"
+
+      - name: Validate published database
+        run: |
+          python3 <<'PYTHON'
+          import json
+          from pathlib import Path
+
+          site = Path("site")
+          database = site / "fns_database"
+
+          manifest_path = database / "manifest.json"
+
+          if not manifest_path.exists():
+              raise RuntimeError("Паспорт базы не найден")
+
+          manifest = json.loads(
+              manifest_path.read_text(encoding="utf-8")
+          )
+
+          if manifest["scope"] != "archive":
+              raise RuntimeError("Неверный тип базы")
+
+          if manifest["shards"] != 1000:
+              raise RuntimeError("Неверное количество частей")
+
+          total_records = 0
+
+          for number in range(1000):
+
+              shard = str(number).zfill(3)
+              path = database / (shard + ".json")
+
+              if not path.exists():
+                  raise RuntimeError(
+                      "Отсутствует часть базы: " + shard
+                  )
+
+              data = json.loads(
+                  path.read_text(encoding="utf-8")
+              )
+
+              if data["shard"] != shard:
+                  raise RuntimeError("Ошибка индекса")
+
+              if data["asOf"] != manifest["asOf"]:
+                  raise RuntimeError("Даты базы не совпадают")
+
+              if data["count"] != len(data["records"]):
+                  raise RuntimeError("Ошибка количества записей")
+
+              total_records += data["count"]
+
+          if total_records != manifest["organizations"]:
+              raise RuntimeError(
+                  "Количество организаций не совпадает"
+              )
+
+          size = sum(
+              path.stat().st_size
+              for path in site.rglob("*")
+              if path.is_file()
+          )
+
+          if size > 900000000:
+              raise RuntimeError(
+                  "Превышен допустимый размер прототипа"
+              )
+
+          print("=" * 50)
+          print("ПРИЛОЖЕНИЕ ГОТОВО К ПУБЛИКАЦИИ")
+          print("=" * 50)
+          print("Организаций:", total_records)
+          print("Записей о платежах:", manifest["payments"])
+          print("Дата сведений:", manifest["asOf"])
+          print("Частей базы:", manifest["shards"])
+          print("Размер сайта:", round(size / 1024**2, 2), "МБ")
+          print("=" * 50)
+
+          PYTHON
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload website
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+      - name: Deploy website
+        id: deployment
+        uses: actions/deploy-pages@v4
