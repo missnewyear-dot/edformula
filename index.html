@@ -1,0 +1,181 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Единая формула</title>
+
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+<style>
+body {
+    font-family: Arial, sans-serif;
+    margin: 16px;
+}
+button, input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 14px;
+    margin: 6px 0;
+    font-size: 16px;
+}
+.page {
+    display: none;
+}
+.page.active {
+    display: block;
+}
+</style>
+</head>
+
+<body>
+
+<section id="home" class="page active">
+    <h1>Единая формула</h1>
+    <p>Проверка контрагентов</p>
+
+    <button onclick="openPage('search')">
+        Проверить контрагента
+    </button>
+
+    <button onclick="openPage('database')">
+        База контрагентов
+    </button>
+
+    <button onclick="openPage('history')">
+        История проверок
+    </button>
+
+    <button onclick="openPage('documents')">
+        Проверка документов
+    </button>
+
+    <button onclick="openPage('monitoring')">
+        Мониторинг
+    </button>
+
+    <button onclick="openPage('sources')">
+        Источники данных
+    </button>
+
+    <button onclick="openPage('settings')">
+        Настройки
+    </button>
+
+    <button onclick="openPage('help')">
+        Инструкция
+    </button>
+</section>
+
+<section id="search" class="page">
+    <h2>Проверка контрагента</h2>
+
+    <input id="inn" type="text"
+           inputmode="numeric"
+           maxlength="12"
+           placeholder="Введите ИНН">
+
+    <button onclick="checkCompany()">
+        Начать проверку
+    </button>
+
+    <p id="result"></p>
+</section>
+
+<section id="database" class="page">
+    <h2>База контрагентов</h2>
+    <p>База данных пока не подключена.</p>
+</section>
+
+<section id="history" class="page">
+    <h2>История проверок</h2>
+    <p>Сохранение проверок пока не подключено.</p>
+</section>
+
+<section id="documents" class="page">
+    <h2>Проверка документов</h2>
+    <p>Выписка ЕГРЮЛ</p>
+    <p>Устав</p>
+    <p>Приказ о назначении директора</p>
+    <p>Доверенность</p>
+    <p>Лицензии и допуски</p>
+    <p>Бухгалтерская отчётность</p>
+</section>
+
+<section id="monitoring" class="page">
+    <h2>Мониторинг</h2>
+    <p>Модуль контроля изменений.</p>
+    <p>Пока не подключён.</p>
+</section>
+
+<section id="sources" class="page">
+    <h2>Источники данных</h2>
+    <p>ЕГРЮЛ — не подключён</p>
+    <p>Открытые данные ФНС — не подключены</p>
+    <p>Прозрачный бизнес — не подключён</p>
+    <p>ГИР БО — не подключён</p>
+    <p>КАД Арбитр — не подключён</p>
+    <p>Федресурс — не подключён</p>
+    <p>ФССП — не подключён</p>
+    <p>БАНКИНФОРМ — не подключён</p>
+    <p>Руспрофайл — не подключён</p>
+    <p>Чекко — не подключён</p>
+</section>
+
+<section id="settings" class="page">
+    <h2>Настройки</h2>
+    <p>Критерии проверки юристов</p>
+    <p>Обновление баз данных</p>
+    <p>Управление источниками</p>
+</section>
+
+<section id="help" class="page">
+    <h2>Инструкция</h2>
+    <p>1. Выберите проверку контрагента.</p>
+    <p>2. Введите ИНН.</p>
+    <p>3. Нажмите «Начать проверку».</p>
+    <p>4. Изучите результаты проверки.</p>
+    <p>Инструкция будет дополнена.</p>
+</section>
+
+<button id="back" hidden onclick="openPage('home')">
+    ← Главное меню
+</button>
+
+<script>
+
+const tg = window.Telegram?.WebApp;
+
+if (tg) {
+    tg.ready();
+    tg.expand();
+}
+
+function openPage(id) {
+    document.querySelectorAll('.page').forEach(page => {
+        page.classList.remove('active');
+    });
+
+    document.getElementById(id).classList.add('active');
+    document.getElementById('back').hidden = id === 'home';
+}
+
+function checkCompany() {
+    const inn = document.getElementById('inn').value.trim();
+    const result = document.getElementById('result');
+
+    if (!/^(\d{10}|\d{12})$/.test(inn)) {
+        result.textContent = 'Введите ИНН из 10 или 12 цифр.';
+        return;
+    }
+
+    result.textContent =
+        'ИНН: ' + inn +
+        '. Источники данных пока не подключены.';
+}
+
+</script>
+
+</body>
+</html>
