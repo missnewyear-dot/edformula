@@ -16,11 +16,11 @@ permissions:
 jobs:
   test-egrul:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
 
-      - name: Test EGRUL connection
+      - name: Download EGRUL statement
         env:
           COMPANY_INN: ${{ inputs.inn }}
 
@@ -34,13 +34,20 @@ jobs:
           import urllib.parse
           import http.cookiejar
 
+          from pathlib import Path
+          from datetime import datetime, timezone
+
           BASE = "https://egrul.nalog.ru"
-          ORIGIN = "https://missnewyear-dot.github.io"
 
           inn = os.environ["COMPANY_INN"].strip()
 
           if not re.fullmatch(r"[0-9]{10}", inn):
-              raise RuntimeError("Требуется ИНН юридического лица")
+              raise RuntimeError(
+                  "Введите ИНН юридического лица"
+              )
+
+          output = Path("egrul_result")
+          output.mkdir(exist_ok=True)
 
           cookies = http.cookiejar.CookieJar()
 
@@ -89,17 +96,17 @@ jobs:
               return result
 
           print("=" * 50)
-          print("ПРОВЕРКА ПОДКЛЮЧЕНИЯ ЕГРЮЛ")
+          print("ПОЛУЧЕНИЕ ВЫПИСКИ ЕГРЮЛ")
           print("=" * 50)
           print("ИНН:", inn)
 
-          # 1. Открываем официальный сервис
+          # 1. Подключение к ФНС
 
           request("/index.html", ajax=False)
 
           print("Сайт ФНС доступен")
 
-          # 2. Выполняем поиск организации
+          # 2. Поиск организации
 
           result = get_json("/", {
               "query": inn,
@@ -112,12 +119,8 @@ jobs:
 
           if not token:
               raise RuntimeError(
-                  "ФНС не вернула идентификатор поиска"
+                  "Не получен идентификатор поиска"
               )
-
-          print("Запрос поиска принят")
-
-          # 3. Получаем результаты поиска
 
           rows = None
 
@@ -139,8 +142,6 @@ jobs:
                   "Результат поиска не получен"
               )
 
-          print("Найдено записей:", len(rows))
-
           matches = [
               row for row in rows
               if str(row.get("i", "")) == inn
@@ -153,19 +154,41 @@ jobs:
 
           company = matches[0]
 
-          print("Организация:", company.get("c", "Нет данных"))
-          print("ИНН:", company.get("i", "Нет данных"))
-          print("ОГРН:", company.get("o", "Нет данных"))
-          print("КПП:", company.get("p", "Нет данных"))
-          print("Доступные поля:", ", ".join(sorted(company)))
+          print("Организация:", company.get("c"))
+          print("ИНН:", company.get("i"))
+          print("ОГРН:", company.get("o"))
+          print("КПП:", company.get("p"))
 
-          # 4. Проверяем получение выписки
+          # 3. Сохранение основных реквизитов
+
+          metadata = {
+              "source": "ЕГРЮЛ / ФНС России",
+              "sourceUrl": BASE,
+              "retrievedAt": datetime.now(
+                  timezone.utc
+              ).isoformat(),
+              "inn": inn,
+              "name": company.get("c"),
+              "ogrn": company.get("o"),
+              "kpp": company.get("p")
+          }
+
+          (output / "company.json").write_text(
+              json.dumps(
+                  metadata,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+              encoding="utf-8"
+          )
+
+          # 4. Запрос электронной выписки
 
           pdf_token = company.get("t")
 
           if not pdf_token:
               raise RuntimeError(
-                  "Идентификатор выписки не получен"
+                  "Не получен идентификатор выписки"
               )
 
           pdf_token = urllib.parse.quote(
@@ -176,8 +199,6 @@ jobs:
           get_json("/vyp-request/" + pdf_token)
 
           print("Запрос выписки отправлен")
-
-          # 5. Проверяем готовность выписки
 
           ready = False
 
@@ -195,11 +216,10 @@ jobs:
 
           if not ready:
               raise RuntimeError(
-                  "Выписка не сформирована "
-                  "за отведенное время"
+                  "Выписка не сформирована"
               )
 
-          # 6. Получаем PDF
+          # 5. Скачивание PDF
 
           pdf = request(
               "/vyp-download/" + pdf_token
@@ -210,46 +230,115 @@ jobs:
                   "Полученный документ не является PDF"
               )
 
-          print("Выписка успешно получена")
-          print("Размер PDF:", len(pdf), "байт")
+          (output / "egrul.pdf").write_bytes(pdf)
 
-          # 7. Проверяем возможность запросов из браузера
-
-          print("=" * 50)
-          print("ПРОВЕРКА CORS")
-
-          try:
-
-              req = urllib.request.Request(
-                  BASE + "/index.html",
-                  headers={"Origin": ORIGIN}
-              )
-
-              with urllib.request.urlopen(
-                  req,
-                  timeout=15
-              ) as response:
-
-                  cors = response.headers.get(
-                      "Access-Control-Allow-Origin"
-                  )
-
-              print(
-                  "Access-Control-Allow-Origin:",
-                  cors or "Не указан"
-              )
-
-              print(
-                  "Это предварительная проверка. "
-                  "Доступность поисковых запросов "
-                  "из браузера требует отдельного теста."
-              )
-
-          except Exception as error:
-              print("CORS не проверен:", str(error))
-
-          print("=" * 50)
-          print("ДИАГНОСТИКА ЕГРЮЛ ЗАВЕРШЕНА")
+          print("Выписка сохранена")
+          print("Размер:", len(pdf), "байт")
           print("=" * 50)
 
           PYTHON
+
+      - name: Prepare PDF tools
+        run: |
+          if ! command -v pdftotext >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y poppler-utils
+          fi
+
+          pdftotext -v
+
+      - name: Extract EGRUL text
+        run: |
+          pdfinfo egrul_result/egrul.pdf
+
+          pdftotext \
+            -layout \
+            -enc UTF-8 \
+            egrul_result/egrul.pdf \
+            egrul_result/egrul_layout.txt
+
+          pdftotext \
+            -enc UTF-8 \
+            egrul_result/egrul.pdf \
+            egrul_result/egrul_text.txt
+
+          python3 <<'PYTHON'
+          from pathlib import Path
+
+          path = Path("egrul_result/egrul_layout.txt")
+
+          text = path.read_text(encoding="utf-8")
+
+          if len(text.strip()) < 100:
+              raise RuntimeError(
+                  "Не удалось извлечь текст выписки"
+              )
+
+          print("=" * 50)
+          print("АНАЛИЗ ВЫПИСКИ ЕГРЮЛ")
+          print("=" * 50)
+          print("Извлечено символов:", len(text))
+          print("Количество строк:", len(text.splitlines()))
+
+          sections = {
+              "Наименование": [
+                  "наименование"
+              ],
+              "Адрес": [
+                  "адрес юридического лица",
+                  "место нахождения"
+              ],
+              "Руководитель": [
+                  "без доверенности",
+                  "генеральный директор"
+              ],
+              "Учредители": [
+                  "учредител",
+                  "участник"
+              ],
+              "Уставный капитал": [
+                  "уставном капитале",
+                  "уставного капитала",
+                  "уставный капитал"
+              ],
+              "Доли участников": [
+                  "размер доли",
+                  "номинальная стоимость"
+              ],
+              "Виды деятельности": [
+                  "экономической деятельности",
+                  "оквэд"
+              ]
+          }
+
+          normalized = " ".join(
+              text.lower().split()
+          )
+
+          for title, keywords in sections.items():
+
+              found = any(
+                  keyword in normalized
+                  for keyword in keywords
+              )
+
+              print(
+                  title + ":",
+                  "ключевые слова найдены"
+                  if found
+                  else "требуется анализ"
+              )
+
+          print("=" * 50)
+          print("ТЕКСТ ВЫПИСКИ УСПЕШНО ИЗВЛЕЧЕН")
+          print("=" * 50)
+
+          PYTHON
+
+      - name: Save EGRUL results
+        uses: actions/upload-artifact@v7
+        with:
+          name: egrul-result
+          path: egrul_result/
+          retention-days: 1
+          if-no-files-found: error
