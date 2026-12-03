@@ -1,0 +1,40 @@
+
+{
+  "source": "ЕГРЮЛ / ФНС России",
+  "sourceUrl": "https://egrul.nalog.ru",
+  "retrievedAt": "2026-12-03T12:53:50.355663+00:00",
+  "statementDate": "03.12.2026",
+  "inn": "7716586011",
+  "ogrn": "1077760000735",
+  "kpp": "771601001",
+  "name": "ОБЩЕСТВО С ОГРАНИЧЕННОЙ ОТВЕТСТВЕННОСТЬЮ \"АГАТ СОФТ\"",
+  "registrationDate": "11.09.2007",
+  "address": "129329, Г.МОСКВА, ВН.ТЕР.Г. МУНИЦИПАЛЬНЫЙ ОКРУГ БАБУШКИНСКИЙ, УЛ. КОЛЬСКАЯ, Д. 2 К. 6, ПОМЕЩ. XIII, КОМ. 12",
+  "director": "ФУРСОВ ПЕТР МИХАЙЛОВИЧ",
+  "directorRole": "ГЕНЕРАЛЬНЫЙ ДИРЕКТОР",
+  "mainOkved": "62.0 Разработка компьютерного программного обеспечения, консультационные услуги в данной области и другие сопутствующие услуги",
+  "capitalRub": "10000",
+  "participants": [
+    {
+      "name": "ВЕТОХИН ДМИТРИЙ АНАТОЛЬЕВИЧ",
+      "kind": "individual",
+      "sharePercent": "9.8",
+      "nominalRub": "980"
+    },
+    {
+      "name": "АНИСИМОВ ЮРИЙ ЛЕОНИДОВИЧ",
+      "kind": "individual",
+      "sharePercent": "39.2",
+      "nominalRub": "3920"
+    },
+    {
+      "name": "АКЦИОНЕРНОЕ ОБЩЕСТВО \"РУТЕК\"",
+      "kind": "legal",
+      "sharePercent": "51",
+      "nominalRub": "5100"
+    }
+  ],
+  "sharesReconciled": true,
+  "status": null,
+  "addressReliability": null
+}
