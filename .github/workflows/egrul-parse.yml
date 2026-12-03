@@ -1,0 +1,485 @@
+
+name: EGRUL Data Parser
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  parse-egrul:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+
+      - name: Download EGRUL results
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN_ID=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/egrul-test.yml/runs?branch=main&status=success&per_page=1" \
+            --jq '.workflow_runs[0].id // empty')
+
+          if [ -z "$RUN_ID" ]; then
+            echo "Выписка ЕГРЮЛ не найдена"
+            exit 1
+          fi
+
+          gh run download "$RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name egrul-result \
+            --dir egrul_result
+
+          echo "Выписка получена"
+
+      - name: Install PDF parser
+        run: |
+          python3 -m pip install pdfplumber==0.11.9
+
+      - name: Parse EGRUL data
+        run: |
+          python3 <<'PYTHON'
+          import json
+          import re
+          from pathlib import Path
+          from decimal import Decimal
+          from datetime import datetime
+          import pdfplumber
+
+          folder = Path("egrul_result")
+
+          def clean(value):
+              return " ".join((value or "").split())
+
+          def number(value):
+              if value is None:
+                  return None
+
+              try:
+                  n = Decimal(
+                      value.replace(" ", "").replace(",", ".")
+                  )
+
+                  if n.is_finite() and n >= 0:
+                      return str(n)
+
+                  return None
+
+              except Exception:
+                  return None
+
+          metadata = json.loads(
+              (folder / "company.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+
+          sections = []
+          row_numbers = []
+
+          # 1. Читаем таблицы выписки
+
+          with pdfplumber.open(
+              folder / "egrul.pdf"
+          ) as pdf:
+
+              first = pdf.pages[0].extract_text() or ""
+
+              date_match = re.search(
+                  r"\b\d{2}\.\d{2}\.\d{4}\b",
+                  first
+              )
+
+              if not date_match:
+                  raise ValueError(
+                      "Не найдена дата выписки"
+                  )
+
+              statement_date = date_match.group()
+
+              datetime.strptime(
+                  statement_date,
+                  "%d.%m.%Y"
+              )
+
+              print("Страниц:", len(pdf.pages))
+
+              for page in pdf.pages:
+
+                  for table in page.extract_tables():
+
+                      for raw in table:
+
+                          if len(raw) != 3:
+                              continue
+
+                          a, b, c = map(clean, raw)
+
+                          if (a, b, c) in [
+                              (
+                                  "№ п/п",
+                                  "Наименование показателя",
+                                  "Значение показателя"
+                              ),
+                              ("1", "2", "3")
+                          ]:
+                              continue
+
+                          if a.isdigit() and b and c:
+
+                              row_numbers.append(int(a))
+
+                              if not sections:
+                                  raise ValueError(
+                                      "Строка вне раздела"
+                                  )
+
+                              sections[-1][1].append(
+                                  (b, c)
+                              )
+
+                          elif (
+                              a.isdigit()
+                              and not b
+                              and not c
+                              and sections
+                          ):
+
+                              sections[-1][1].append(
+                                  ("#", a)
+                              )
+
+                          elif a and not b and not c:
+
+                              sections.append(
+                                  (a, [])
+                              )
+
+          # 2. Контроль структуры документа
+
+          if (
+              not row_numbers
+              or row_numbers != list(
+                  range(1, row_numbers[-1] + 1)
+              )
+          ):
+
+              raise ValueError(
+                  "Нарушена последовательность строк таблицы"
+              )
+
+          print(
+              "Извлечено строк:",
+              len(row_numbers)
+          )
+
+          def section(prefix, exact=False):
+
+              found = [
+                  rows
+                  for title, rows in sections
+                  if (
+                      title == prefix
+                      if exact
+                      else title.startswith(prefix)
+                  )
+              ]
+
+              if len(found) > 1:
+                  raise ValueError(
+                      "Неоднозначный раздел: " + prefix
+                  )
+
+              return found[0] if found else []
+
+          def one(rows, label, prefix=False):
+
+              found = [
+                  value
+                  for key, value in rows
+                  if (
+                      key.startswith(label)
+                      if prefix
+                      else key == label
+                  )
+              ]
+
+              return (
+                  found[0]
+                  if len(found) == 1
+                  else None
+              )
+
+          # 3. Регистрационные сведения
+
+          registration = section(
+              "Сведения о регистрации",
+              True
+          )
+
+          tax = section(
+              "Сведения об учете в налоговом органе"
+          )
+
+          if (
+              one(tax, "ИНН юридического лица")
+              != metadata["inn"]
+              or one(registration, "ОГРН")
+              != metadata["ogrn"]
+          ):
+
+              raise ValueError(
+                  "ИНН или ОГРН выписки не совпадает с запросом"
+              )
+
+          directors = section(
+              "Сведения о лице, имеющем право без доверенности"
+          )
+
+          capital = number(
+              one(
+                  section("Сведения об уставном капитале"),
+                  "Размер (в рублях)"
+              )
+          )
+
+          # 4. Учредители и участники
+
+          owners = section(
+              "Сведения об участниках / учредителях"
+          )
+
+          blocks = []
+          block = []
+
+          for key, value in owners:
+
+              if key == "#":
+
+                  if block:
+                      blocks.append(block)
+
+                  block = []
+
+              else:
+
+                  block.append((key, value))
+
+          if block:
+              blocks.append(block)
+
+          participants = []
+
+          for block in blocks:
+
+              person = one(
+                  block,
+                  "Фамилия",
+                  True
+              )
+
+              company = one(
+                  block,
+                  "Полное наименование"
+              )
+
+              if person and not company:
+
+                  kind = "individual"
+
+              elif (
+                  company
+                  and not person
+                  and one(block, "ОГРН")
+              ):
+
+                  kind = "legal"
+
+              else:
+
+                  kind = "unknown"
+
+              participants.append({
+
+                  "name": person or company,
+
+                  "kind": kind,
+
+                  "sharePercent": number(
+                      one(
+                          block,
+                          "Размер доли (в процентах)"
+                      )
+                  ),
+
+                  "nominalRub": number(
+                      one(
+                          block,
+                          "Номинальная стоимость доли (в рублях)"
+                      )
+                  )
+
+              })
+
+          # 5. Контроль распределения долей
+
+          complete = bool(participants) and all(
+
+              participant["name"]
+
+              and participant["kind"] != "unknown"
+
+              and participant["sharePercent"] is not None
+
+              and participant["nominalRub"] is not None
+
+              for participant in participants
+
+          )
+
+          share_sum = (
+              sum(
+                  Decimal(p["sharePercent"])
+                  for p in participants
+              )
+              if complete
+              else None
+          )
+
+          nominal_sum = (
+              sum(
+                  Decimal(p["nominalRub"])
+                  for p in participants
+              )
+              if complete
+              else None
+          )
+
+          reconciled = bool(
+
+              complete
+
+              and share_sum == 100
+
+              and capital is not None
+
+              and nominal_sum == Decimal(capital)
+
+          )
+
+          # 6. Формируем структуру для приложения
+
+          result = {
+
+              "source": metadata["source"],
+
+              "sourceUrl": metadata["sourceUrl"],
+
+              "retrievedAt": metadata["retrievedAt"],
+
+              "statementDate": statement_date,
+
+              "inn": metadata["inn"],
+
+              "ogrn": metadata["ogrn"],
+
+              "kpp": one(
+                  tax,
+                  "КПП юридического лица"
+              ),
+
+              "name": one(
+                  section("Наименование"),
+                  "Полное наименование на русском языке"
+              ),
+
+              "registrationDate": one(
+                  registration,
+                  "Дата регистрации"
+              ),
+
+              "address": one(
+                  section(
+                      "Место нахождения и адрес юридического лица"
+                  ),
+                  "Адрес юридического лица"
+              ),
+
+              "director": one(
+                  directors,
+                  "Фамилия",
+                  True
+              ),
+
+              "directorRole": one(
+                  directors,
+                  "Должность"
+              ),
+
+              "mainOkved": one(
+                  section(
+                      "Сведения об основном виде деятельности"
+                  ),
+                  "Код и наименование вида деятельности"
+              ),
+
+              "capitalRub": capital,
+
+              "participants": participants,
+
+              "sharesReconciled": reconciled,
+
+              "status": None,
+
+              "addressReliability": None
+
+          }
+
+          # 7. Сохраняем обработанные сведения
+
+          output = Path("egrul_parsed")
+
+          output.mkdir(exist_ok=True)
+
+          (output / "parsed.json").write_text(
+
+              json.dumps(
+                  result,
+                  ensure_ascii=False,
+                  indent=2
+              ),
+
+              encoding="utf-8"
+
+          )
+
+          print("=" * 50)
+          print("РЕЗУЛЬТАТ ОБРАБОТКИ ЕГРЮЛ")
+          print("=" * 50)
+
+          print("ИНН:", result["inn"])
+          print("Дата выписки:", statement_date)
+          print("Организация:", result["name"])
+          print("Дата регистрации:", result["registrationDate"])
+          print("Уставный капитал:", capital)
+          print("Количество участников:", len(participants))
+          print("Сумма долей:", share_sum)
+          print("Номинальная стоимость:", nominal_sum)
+          print("Контроль долей:", reconciled)
+
+          print("=" * 50)
+          print("JSON СФОРМИРОВАН")
+          print("=" * 50)
+
+          PYTHON
+
+      - name: Save parsed data
+        uses: actions/upload-artifact@v7
+        with:
+          name: egrul-parsed
+          path: egrul_parsed/
+          retention-days: 1
+          if-no-files-found: error
