@@ -1,18 +1,27 @@
 
 <!DOCTYPE html>
 <html lang="ru">
+
 <head>
+
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<meta name="viewport"
+      content="width=device-width, initial-scale=1.0">
+
 <title>Единая формула</title>
 
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
 <style>
+
 body {
     font-family: Arial, sans-serif;
     margin: 16px;
+    background: #ffffff;
+    color: #000000;
 }
+
 button, input {
     box-sizing: border-box;
     width: 100%;
@@ -20,19 +29,58 @@ button, input {
     margin: 6px 0;
     font-size: 16px;
 }
+
+button {
+    cursor: pointer;
+}
+
+button:disabled {
+    cursor: default;
+    opacity: 0.6;
+}
+
 .page {
     display: none;
 }
+
 .page.active {
     display: block;
 }
+
+[hidden] {
+    display: none !important;
+}
+
+details {
+    margin: 10px 0;
+    padding: 12px;
+    border: 1px solid #999999;
+    border-radius: 4px;
+}
+
+summary {
+    cursor: pointer;
+    font-weight: bold;
+}
+
+.version {
+    font-size: 12px;
+    color: #888888;
+}
+
 </style>
+
 </head>
 
 <body>
 
+
+<!-- ГЛАВНОЕ МЕНЮ -->
+
 <section id="home" class="page active">
+
     <h1>Единая формула</h1>
+
     <p>Проверка контрагентов</p>
 
     <button onclick="openPage('search')">
@@ -66,118 +114,473 @@ button, input {
     <button onclick="openPage('help')">
         Инструкция
     </button>
+
+    <p class="version">
+        Версия приложения: 0.2.1
+    </p>
+
 </section>
 
+
+<!-- ПРОВЕРКА КОНТРАГЕНТА -->
+
 <section id="search" class="page">
+
     <h2>Проверка контрагента</h2>
 
-    <input id="inn" type="text"
-           inputmode="numeric"
-           maxlength="12"
-           placeholder="Введите ИНН">
+    <label for="inn">
+        ИНН организации или ИП
+    </label>
 
-    <button onclick="checkCompany()">
+    <input
+        id="inn"
+        type="text"
+        inputmode="numeric"
+        maxlength="12"
+        autocomplete="off"
+        placeholder="Введите ИНН">
+
+    <button id="checkButton">
         Начать проверку
     </button>
 
-    <p id="result"></p>
+    <p id="result" aria-live="polite"></p>
+
 </section>
+
+
+<!-- БАЗА КОНТРАГЕНТОВ -->
 
 <section id="database" class="page">
+
     <h2>База контрагентов</h2>
-    <p>База данных пока не подключена.</p>
+
+    <p>
+        Здесь будут храниться карточки
+        проверенных организаций.
+    </p>
+
+    <p>
+        База данных пока не подключена.
+    </p>
+
+    <button onclick="openPage('search')">
+        Проверить нового контрагента
+    </button>
+
 </section>
+
+
+<!-- ИСТОРИЯ ПРОВЕРОК -->
 
 <section id="history" class="page">
+
     <h2>История проверок</h2>
-    <p>Сохранение проверок пока не подключено.</p>
+
+    <p>
+        Здесь будут отображаться:
+    </p>
+
+    <ul>
+        <li>Наименование контрагента</li>
+        <li>ИНН</li>
+        <li>Дата проверки</li>
+        <li>Выявленные риски</li>
+        <li>Итоговое заключение</li>
+        <li>Предыдущие результаты</li>
+    </ul>
+
+    <p>
+        Сохранение проверок пока не подключено.
+    </p>
+
 </section>
+
+
+<!-- ПРОВЕРКА ДОКУМЕНТОВ -->
 
 <section id="documents" class="page">
+
     <h2>Проверка документов</h2>
-    <p>Выписка ЕГРЮЛ</p>
-    <p>Устав</p>
-    <p>Приказ о назначении директора</p>
-    <p>Доверенность</p>
-    <p>Лицензии и допуски</p>
-    <p>Бухгалтерская отчётность</p>
+
+    <p>
+        Перечень проверяемых документов:
+    </p>
+
+    <ul>
+        <li>Актуальная выписка ЕГРЮЛ</li>
+        <li>Устав организации</li>
+        <li>Регистрационные документы</li>
+        <li>Приказ о назначении директора</li>
+        <li>Доверенность</li>
+        <li>Полномочия подписанта</li>
+        <li>Лицензии</li>
+        <li>Допуски</li>
+        <li>Бухгалтерская отчетность</li>
+    </ul>
+
+    <button disabled>
+        Загрузить документы
+    </button>
+
+    <p>
+        Модуль обработки документов пока
+        не подключен.
+    </p>
+
 </section>
+
+
+<!-- МОНИТОРИНГ -->
 
 <section id="monitoring" class="page">
-    <h2>Мониторинг</h2>
-    <p>Модуль контроля изменений.</p>
-    <p>Пока не подключён.</p>
+
+    <h2>Мониторинг контрагентов</h2>
+
+    <p>
+        Отслеживание изменений:
+    </p>
+
+    <ul>
+        <li>Статус организации</li>
+        <li>Смена руководителя</li>
+        <li>Изменение состава участников</li>
+        <li>Новые судебные дела</li>
+        <li>Налоговые задолженности</li>
+        <li>Исполнительные производства</li>
+        <li>Банкротство</li>
+        <li>Ликвидация</li>
+        <li>Финансовые показатели</li>
+    </ul>
+
+    <button disabled>
+        Добавить контрагента в мониторинг
+    </button>
+
+    <p>
+        Автоматический мониторинг пока
+        не подключен.
+    </p>
+
 </section>
+
+
+<!-- ИСТОЧНИКИ ДАННЫХ -->
 
 <section id="sources" class="page">
+
     <h2>Источники данных</h2>
-    <p>ЕГРЮЛ — не подключён</p>
-    <p>Открытые данные ФНС — не подключены</p>
-    <p>Прозрачный бизнес — не подключён</p>
-    <p>ГИР БО — не подключён</p>
-    <p>КАД Арбитр — не подключён</p>
-    <p>Федресурс — не подключён</p>
-    <p>ФССП — не подключён</p>
-    <p>БАНКИНФОРМ — не подключён</p>
-    <p>Руспрофайл — не подключён</p>
-    <p>Чекко — не подключён</p>
+
+    <p>
+        Используем бесплатные информационные
+        ресурсы.
+    </p>
+
+    <details>
+        <summary>ЕГРЮЛ / ЕГРИП</summary>
+        <p>Реквизиты, учредители, капитал, статус.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://egrul.nalog.ru/')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>Открытые данные ФНС</summary>
+        <p>Налоги, задолженности, доходы и расходы.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://www.nalog.gov.ru/opendata/')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>Прозрачный бизнес</summary>
+        <p>Налоговые и регистрационные сведения.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://pb.nalog.ru/')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>ГИР БО</summary>
+        <p>Бухгалтерская отчетность и основные средства.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://bo.nalog.gov.ru/')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>КАД Арбитр</summary>
+        <p>Судебные дела и суммы исков.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://kad.arbitr.ru/')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>Федресурс / ЕФРСБ</summary>
+        <p>Банкротство и намерения кредиторов.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://fedresurs.ru/')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>ФССП</summary>
+        <p>Исполнительные производства.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://fssp.gov.ru/iss/ip')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>БАНКИНФОРМ</summary>
+        <p>Приостановление операций по счетам.</p>
+        <p>Статус: не подключен.</p>
+        <button onclick="openSource('https://service.nalog.ru/bi.do')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>Руспрофайл</summary>
+        <p>Дополнительная сверка информации.</p>
+        <p>Статус: резервный источник.</p>
+        <button onclick="openSource('https://www.rusprofile.ru/')">
+            Открыть источник
+        </button>
+    </details>
+
+    <details>
+        <summary>Чекко</summary>
+        <p>Дополнительная сверка информации.</p>
+        <p>Статус: резервный источник.</p>
+        <button onclick="openSource('https://checko.ru/')">
+            Открыть источник
+        </button>
+    </details>
+
 </section>
+
+
+<!-- НАСТРОЙКИ -->
 
 <section id="settings" class="page">
+
     <h2>Настройки</h2>
-    <p>Критерии проверки юристов</p>
-    <p>Обновление баз данных</p>
-    <p>Управление источниками</p>
+
+    <details>
+        <summary>Критерии проверки юристов</summary>
+        <p>Регистрационные сведения</p>
+        <p>Учредители и доли</p>
+        <p>Уставный капитал</p>
+        <p>Основные средства</p>
+        <p>Финансовые показатели</p>
+        <p>Налоговые задолженности</p>
+        <p>Судебные дела</p>
+        <p>Признаки банкротства</p>
+        <p>Документы и полномочия</p>
+        <p>Редактирование правил пока не подключено.</p>
+    </details>
+
+    <details>
+        <summary>Обновление баз данных</summary>
+        <p>Автоматическое обновление не настроено.</p>
+        <button disabled>
+            Обновить базы
+        </button>
+    </details>
+
+    <details>
+        <summary>Управление источниками</summary>
+        <button onclick="openPage('sources')">
+            Перейти к источникам
+        </button>
+    </details>
+
+    <details>
+        <summary>Информация о приложении</summary>
+        <p>Название: Единая формула</p>
+        <p>Версия: 0.2.1</p>
+        <p>Режим: разработка</p>
+        <p>Платные API: не подключены</p>
+    </details>
+
 </section>
+
+
+<!-- ИНСТРУКЦИЯ -->
 
 <section id="help" class="page">
+
     <h2>Инструкция</h2>
-    <p>1. Выберите проверку контрагента.</p>
-    <p>2. Введите ИНН.</p>
-    <p>3. Нажмите «Начать проверку».</p>
-    <p>4. Изучите результаты проверки.</p>
-    <p>Инструкция будет дополнена.</p>
+
+    <ol>
+        <li>Откройте мини-приложение.</li>
+        <li>Выберите «Проверить контрагента».</li>
+        <li>Введите ИНН организации.</li>
+        <li>Нажмите «Начать проверку».</li>
+        <li>Откройте нужные разделы карточки.</li>
+        <li>Изучите результаты проверки.</li>
+    </ol>
+
+    <p>
+        Приложение находится в разработке.
+        Непроверенные сведения не являются
+        подтверждением отсутствия рисков.
+    </p>
+
 </section>
 
-<button id="back" hidden onclick="openPage('home')">
+
+<!-- КНОПКА ВОЗВРАТА -->
+
+<button
+    id="back"
+    hidden
+    onclick="openPage('home')">
+
     ← Главное меню
+
 </button>
+
+
+<!-- ОСНОВНАЯ ЛОГИКА ПРИЛОЖЕНИЯ -->
 
 <script>
 
 const tg = window.Telegram?.WebApp;
+
+
+// Подключение Telegram
 
 if (tg) {
     tg.ready();
     tg.expand();
 }
 
+
+// Навигация
+
 function openPage(id) {
-    document.querySelectorAll('.page').forEach(page => {
-        page.classList.remove('active');
-    });
 
-    document.getElementById(id).classList.add('active');
-    document.getElementById('back').hidden = id === 'home';
-}
+    const target = document.getElementById(id);
 
-function checkCompany() {
-    const inn = document.getElementById('inn').value.trim();
-    const result = document.getElementById('result');
-
-    if (!/^(\d{10}|\d{12})$/.test(inn)) {
-        result.textContent = 'Введите ИНН из 10 или 12 цифр.';
+    if (!target) {
         return;
     }
 
-    result.textContent =
-        'ИНН: ' + inn +
-        '. Источники данных пока не подключены.';
+    document.querySelectorAll(".page")
+        .forEach(page => {
+            page.classList.remove("active");
+        });
+
+    target.classList.add("active");
+
+    document.getElementById("back").hidden =
+        id === "home";
+
+    window.scrollTo(0, 0);
+}
+
+
+// Открытие внешних источников
+
+function openSource(url) {
+
+    if (tg && tg.initData && tg.openLink) {
+        tg.openLink(url);
+    } else {
+        window.open(url, "_blank", "noopener");
+    }
+
 }
 
 </script>
 
-<script src="check.js"></script>
+
+<!-- ПОДКЛЮЧЕНИЕ МОДУЛЯ ПРОВЕРКИ -->
+
+<script src="./check.js?v=3"></script>
+
+
+<!-- ПРОВЕРКА ЗАГРУЗКИ МОДУЛЯ -->
+
+<script>
+
+const checkButton =
+    document.getElementById("checkButton");
+
+const innInput =
+    document.getElementById("inn");
+
+const resultElement =
+    document.getElementById("result");
+
+
+// Разрешаем ввод только цифр
+
+innInput.addEventListener("input", function () {
+
+    this.value = this.value
+        .replace(/\D/g, "")
+        .slice(0, 12);
+
+});
+
+
+// Запуск проверки
+
+checkButton.addEventListener("click", function () {
+
+    if (
+        typeof checkCompany !== "function" ||
+        typeof validateINN !== "function" ||
+        !document.getElementById("checkPanel")
+    ) {
+
+        resultElement.textContent =
+            "Ошибка загрузки модуля check.js. " +
+            "Обновите приложение.";
+
+        return;
+    }
+
+    try {
+
+        checkCompany();
+
+    } catch (error) {
+
+        resultElement.textContent =
+            "Ошибка выполнения проверки: " +
+            error.message;
+
+        console.error(error);
+
+    }
+
+});
+
+
+// Проверка по клавише Enter
+
+innInput.addEventListener("keydown", function (event) {
+
+    if (event.key === "Enter") {
+        checkButton.click();
+    }
+
+});
+
+</script>
 
 </body>
+
 </html>
