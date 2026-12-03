@@ -4,20 +4,19 @@ name: Publish Edformula
 on:
   workflow_dispatch:
 
-  workflow_run:
-    workflows: ["FNS Database Update"]
-    branches: [main]
-    types: [completed]
-
   push:
     branches: [main]
     paths:
-      - index.html
-      - check.js
-      - fns_debts.json
+      - "*.html"
+      - "*.js"
+      - "*.css"
+      - "*.json"
+      - "data/**"
+      - "assets/**"
+      - ".github/workflows/publish.yml"
 
 permissions:
-  contents: read
+  contents: write
   actions: read
   pages: write
   id-token: write
@@ -28,15 +27,16 @@ concurrency:
 
 jobs:
   publish:
-
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
-
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: fns-debts-2026-11-01
 
     steps:
 
@@ -46,46 +46,66 @@ jobs:
           ref: main
           persist-credentials: false
 
-      - name: Find latest FNS database
-        id: database
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-        run: |
-          RUN_ID=$(gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/fns-update.yml/runs?branch=main&status=success&per_page=1" \
-            --jq '.workflow_runs[0].id // empty')
-
-          if [ -z "$RUN_ID" ]; then
-            echo "Успешная сборка базы не найдена"
-            exit 1
-          fi
-
-          echo "Найдена сборка базы: $RUN_ID"
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-
-      - name: Download prepared FNS database
-        uses: actions/download-artifact@v8
-        with:
-          name: fns-database
-          path: site/fns_database
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ steps.database.outputs.run_id }}
-
       - name: Prepare application
         run: |
-          mkdir -p site
+          mkdir -p site/fns_database
 
-          cp index.html site/
-          cp check.js site/
-          cp fns_debts.json site/
+          shopt -s nullglob
+
+          files=( *.html *.js *.css *.json )
+
+          cp "${files[@]}" site/
+
+          for folder in data assets; do
+            if [ -d "$folder" ]; then
+              cp -r "$folder" site/
+            fi
+          done
 
           touch site/.nojekyll
 
-          echo "Файлы приложения подготовлены"
+      - name: Restore FNS database
+        id: restore
+        run: |
+          if gh release view "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            >/dev/null 2>&1; then
 
-      - name: Validate published database
+            echo "Загрузка базы из постоянного хранилища"
+
+            gh release download "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --pattern "fns-database.tar.gz" \
+              --dir .
+
+            tar -xzf fns-database.tar.gz \
+              -C site/fns_database
+
+            echo "backup=false" >> "$GITHUB_OUTPUT"
+
+          else
+
+            echo "Первичное сохранение базы"
+
+            RUN_ID=$(gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/fns-update.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')
+
+            if [ -z "$RUN_ID" ]; then
+              echo "Сборка базы не найдена"
+              exit 1
+            fi
+
+            gh run download "$RUN_ID" \
+              --repo "$GITHUB_REPOSITORY" \
+              --name fns-database \
+              --dir site/fns_database
+
+            echo "backup=true" >> "$GITHUB_OUTPUT"
+
+          fi
+
+      - name: Validate database
         run: |
           python3 <<'PYTHON'
           import json
@@ -94,17 +114,26 @@ jobs:
           site = Path("site")
           database = site / "fns_database"
 
-          manifest_path = database / "manifest.json"
-
-          if not manifest_path.exists():
-              raise RuntimeError("Паспорт базы не найден")
-
           manifest = json.loads(
-              manifest_path.read_text(encoding="utf-8")
+              (database / "manifest.json").read_text(
+                  encoding="utf-8"
+              )
           )
 
+          if manifest["version"] != 1:
+              raise RuntimeError("Неверная версия базы")
+
+          if manifest["dataset"] != "7707329152-debtam":
+              raise RuntimeError("Неверный источник")
+
           if manifest["scope"] != "archive":
-              raise RuntimeError("Неверный тип базы")
+              raise RuntimeError("Неверный охват базы")
+
+          if manifest["unit"] != "kopecks":
+              raise RuntimeError("Неверная единица измерения")
+
+          if manifest["asOf"] != "01.11.2026":
+              raise RuntimeError("Не совпадает дата сведений")
 
           if manifest["shards"] != 1000:
               raise RuntimeError("Неверное количество частей")
@@ -114,12 +143,8 @@ jobs:
           for number in range(1000):
 
               shard = str(number).zfill(3)
-              path = database / (shard + ".json")
 
-              if not path.exists():
-                  raise RuntimeError(
-                      "Отсутствует часть базы: " + shard
-                  )
+              path = database / (shard + ".json")
 
               data = json.loads(
                   path.read_text(encoding="utf-8")
@@ -129,7 +154,10 @@ jobs:
                   raise RuntimeError("Ошибка индекса")
 
               if data["asOf"] != manifest["asOf"]:
-                  raise RuntimeError("Даты базы не совпадают")
+                  raise RuntimeError("Даты не совпадают")
+
+              if data["documentDate"] != manifest["documentDate"]:
+                  raise RuntimeError("Даты документов не совпадают")
 
               if data["count"] != len(data["records"]):
                   raise RuntimeError("Ошибка количества записей")
@@ -137,9 +165,26 @@ jobs:
               total_records += data["count"]
 
           if total_records != manifest["organizations"]:
-              raise RuntimeError(
-                  "Количество организаций не совпадает"
+              raise RuntimeError("База неполная")
+
+          if total_records != 944207:
+              raise RuntimeError("Не совпадает контрольное количество")
+
+          test = json.loads(
+              (database / "011.json").read_text(
+                  encoding="utf-8"
               )
+          )
+
+          record = test["records"]["7716586011"]
+
+          debt = sum(
+              item["total"]
+              for item in record["items"]
+          )
+
+          if debt != 368422446:
+              raise RuntimeError("Ошибка контрольной суммы")
 
           size = sum(
               path.stat().st_size
@@ -148,21 +193,33 @@ jobs:
           )
 
           if size > 900000000:
-              raise RuntimeError(
-                  "Превышен допустимый размер прототипа"
-              )
+              raise RuntimeError("Превышен размер сайта")
 
           print("=" * 50)
-          print("ПРИЛОЖЕНИЕ ГОТОВО К ПУБЛИКАЦИИ")
-          print("=" * 50)
+          print("БАЗА ПРОВЕРЕНА")
           print("Организаций:", total_records)
-          print("Записей о платежах:", manifest["payments"])
           print("Дата сведений:", manifest["asOf"])
-          print("Частей базы:", manifest["shards"])
+          print("Контрольная сумма верна")
           print("Размер сайта:", round(size / 1024**2, 2), "МБ")
           print("=" * 50)
 
           PYTHON
+
+      - name: Save permanent FNS backup
+        if: steps.restore.outputs.backup == 'true'
+        run: |
+          tar -czf fns-database.tar.gz \
+            -C site/fns_database .
+
+          gh release create "$RELEASE_TAG" \
+            fns-database.tar.gz \
+            --repo "$GITHUB_REPOSITORY" \
+            --target main \
+            --title "FNS Database 01.11.2026" \
+            --notes "Публичная выгрузка ФНС. Конкурсный прототип. 944207 организаций." \
+            --latest=false
+
+          echo "Постоянная копия базы сохранена"
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
