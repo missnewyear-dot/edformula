@@ -1,12 +1,12 @@
 
 // ==================================================
 // ЕДИНАЯ ФОРМУЛА
-// Модуль проверки контрагентов
-// Версия 0.4
-// Полная поисковая база налоговой задолженности ФНС
+// Версия 0.5
+// ЕГРЮЛ + налоговая задолженность ФНС
 // ==================================================
 
-const APP_VERSION = "0.4";
+const APP_VERSION = "0.5";
+const UNKNOWN = "Не проверено";
 
 
 // 1. СТРУКТУРА ПРОВЕРКИ
@@ -16,6 +16,7 @@ const checkGroups = [
         id: "registration",
         title: "Регистрационные сведения",
         source: "ЕГРЮЛ / ЕГРИП",
+        url: "https://egrul.nalog.ru/",
         fields: [
             "Полное наименование",
             "ИНН",
@@ -29,14 +30,18 @@ const checkGroups = [
             "Достоверность юридического адреса",
             "Основной вид деятельности",
             "Код ОКВЭД",
-            "Руководитель"
+            "Руководитель",
+            "Должность руководителя",
+            "Дата выписки"
         ]
     },
     {
         id: "founders",
         title: "Учредители и уставный капитал",
         source: "ЕГРЮЛ",
+        url: "https://egrul.nalog.ru/",
         fields: [
+            "Количество участников",
             "Состав участников",
             "Физические лица",
             "Юридические лица",
@@ -46,13 +51,15 @@ const checkGroups = [
             "Номинальная стоимость долей",
             "Структура собственности",
             "Размер уставного капитала",
-            "Оценка размера капитала"
+            "Оценка размера капитала",
+            "Контроль распределения долей"
         ]
     },
     {
         id: "finance",
         title: "Финансы и имущество",
         source: "ГИР БО",
+        url: "https://bo.nalog.gov.ru/",
         fields: [
             "Отчетный период",
             "Наличие бухгалтерской отчетности",
@@ -74,6 +81,7 @@ const checkGroups = [
         id: "taxes",
         title: "Налоги и задолженности",
         source: "ФНС России",
+        url: "https://www.nalog.gov.ru/opendata/7707329152-debtam/",
         fields: [
             "Налоговая задолженность",
             "Недоимка",
@@ -90,6 +98,7 @@ const checkGroups = [
         id: "courts",
         title: "Арбитражные дела",
         source: "КАД Арбитр",
+        url: "https://kad.arbitr.ru/",
         fields: [
             "Общее количество судебных дел",
             "Количество текущих дел",
@@ -107,6 +116,7 @@ const checkGroups = [
         id: "bankruptcy",
         title: "Банкротство",
         source: "Федресурс / ЕФРСБ / КАД Арбитр",
+        url: "https://fedresurs.ru/",
         fields: [
             "Действующая процедура банкротства",
             "История банкротства",
@@ -121,6 +131,7 @@ const checkGroups = [
         id: "enforcement",
         title: "Исполнительные производства",
         source: "ФССП",
+        url: "https://fssp.gov.ru/iss/ip",
         fields: [
             "Действующие производства",
             "Количество производств",
@@ -132,6 +143,7 @@ const checkGroups = [
         id: "accounts",
         title: "Банковские счета",
         source: "БАНКИНФОРМ / ФНС",
+        url: "https://service.nalog.ru/bi.do",
         fields: [
             "Решения о приостановлении операций",
             "Дата решения",
@@ -175,8 +187,7 @@ function validateINN(inn) {
     const checksum = weights =>
         weights.reduce(
             (sum, weight, i) =>
-                sum + weight * digits[i],
-            0
+                sum + weight * digits[i], 0
         ) % 11 % 10;
 
     if (digits.length === 10) {
@@ -212,7 +223,7 @@ checkResult.after(checkPanel);
 let checkRun = 0;
 
 
-// 4. ФОРМАТИРОВАНИЕ
+// 4. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
 
 const moneyFormat = new Intl.NumberFormat(
     "ru-RU",
@@ -222,8 +233,34 @@ const moneyFormat = new Intl.NumberFormat(
     }
 );
 
+function money(value) {
+    return moneyFormat.format(value);
+}
+
 function checkAmount(value) {
-    return moneyFormat.format(value / 100);
+    return money(value / 100);
+}
+
+function hasNumber(value) {
+    return (
+        value !== null &&
+        value !== undefined &&
+        String(value).trim() !== "" &&
+        Number.isFinite(Number(value)) &&
+        Number(value) >= 0
+    );
+}
+
+function formatRub(value) {
+    return hasNumber(value)
+        ? money(Number(value))
+        : UNKNOWN;
+}
+
+function formatPercent(value) {
+    return hasNumber(value)
+        ? Number(value).toLocaleString("ru-RU") + "%"
+        : UNKNOWN;
 }
 
 function checkText(parent, tag, text) {
@@ -244,7 +281,9 @@ function checkRow(parent, name, value) {
     checkText(row, "strong", name + ": ");
 
     row.appendChild(
-        document.createTextNode(String(value))
+        document.createTextNode(
+            String(value ?? UNKNOWN)
+        )
     );
 
     parent.appendChild(row);
@@ -254,10 +293,19 @@ function checkDivider(parent) {
     parent.appendChild(document.createElement("hr"));
 }
 
+function checkLink(parent, url, title) {
 
-// 5. ЗАГРУЗКА JSON
+    const link = checkText(parent, "a", title);
 
-async function loadJSON(path) {
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+}
+
+
+// 5. ЗАГРУЗКА ДАННЫХ
+
+async function loadJSON(path, allowMissing = false) {
 
     const controller = new AbortController();
 
@@ -273,10 +321,13 @@ async function loadJSON(path) {
             signal: controller.signal
         });
 
+        if (response.status === 404 && allowMissing) {
+            return null;
+        }
+
         if (!response.ok) {
             throw new Error(
-                "HTTP " + response.status +
-                ": " + path
+                "HTTP " + response.status
             );
         }
 
@@ -288,15 +339,20 @@ async function loadJSON(path) {
 }
 
 
-// 6. ПОИСК ПО ПОЛНОЙ БАЗЕ ФНС
+// 6. ПОИСК НАЛОГОВОЙ ЗАДОЛЖЕННОСТИ
 
 async function findFNSCompany(inn) {
 
     const shard = inn.slice(-3);
 
     const [manifest, database] = await Promise.all([
+
         loadJSON("./fns_database/manifest.json"),
-        loadJSON("./fns_database/" + shard + ".json")
+
+        loadJSON(
+            "./fns_database/" + shard + ".json"
+        )
+
     ]);
 
     if (
@@ -310,9 +366,7 @@ async function findFNSCompany(inn) {
         typeof manifest.asOf !== "string" ||
         typeof manifest.documentDate !== "string"
     ) {
-        throw new Error(
-            "Некорректный паспорт базы ФНС"
-        );
+        throw new Error("Ошибка паспорта базы ФНС");
     }
 
     if (
@@ -327,9 +381,7 @@ async function findFNSCompany(inn) {
         Array.isArray(database.records) ||
         database.count !== Object.keys(database.records).length
     ) {
-        throw new Error(
-            "Некорректная часть базы ФНС"
-        );
+        throw new Error("Ошибка структуры базы ФНС");
     }
 
     const record = Object.prototype.hasOwnProperty.call(
@@ -347,20 +399,17 @@ async function findFNSCompany(inn) {
             typeof record.sourceFile !== "string"
         )
     ) {
-        throw new Error(
-            "Даты или источник записи не совпадают"
-        );
+        throw new Error("Ошибка даты или источника записи");
     }
 
     return {
         manifest,
         record,
-        shard
+        totals: record
+            ? checkDebtTotals(record)
+            : null
     };
 }
-
-
-// 7. РАСЧЕТ ЗАДОЛЖЕННОСТИ
 
 function checkDebtTotals(record) {
 
@@ -369,9 +418,7 @@ function checkDebtTotals(record) {
         !Array.isArray(record.items) ||
         !record.items.length
     ) {
-        throw new Error(
-            "Некорректная запись организации"
-        );
+        throw new Error("Некорректная запись ФНС");
     }
 
     const totals = {
@@ -384,9 +431,7 @@ function checkDebtTotals(record) {
     for (const item of record.items) {
 
         if (typeof item.tax !== "string") {
-            throw new Error(
-                "Не указан вид платежа"
-            );
+            throw new Error("Не указан вид платежа");
         }
 
         for (const key of Object.keys(totals)) {
@@ -396,7 +441,7 @@ function checkDebtTotals(record) {
                 item[key] < 0
             ) {
                 throw new Error(
-                    "Некорректная денежная сумма"
+                    "Некорректная сумма ФНС"
                 );
             }
 
@@ -414,9 +459,7 @@ function checkDebtTotals(record) {
             item.penalties +
             item.fines !== item.total
         ) {
-            throw new Error(
-                "Несовпадение сумм задолженности"
-            );
+            throw new Error("Суммы ФНС не совпадают");
         }
     }
 
@@ -424,33 +467,546 @@ function checkDebtTotals(record) {
 }
 
 
-// 8. ССЫЛКИ НА ИСТОЧНИКИ
+// 7. ПОИСК СВЕДЕНИЙ ЕГРЮЛ
 
-const sourceLinks = {
-    registration: "https://egrul.nalog.ru/",
-    founders: "https://egrul.nalog.ru/",
-    finance: "https://bo.nalog.gov.ru/",
-    taxes: "https://www.nalog.gov.ru/opendata/7707329152-debtam/",
-    courts: "https://kad.arbitr.ru/",
-    bankruptcy: "https://fedresurs.ru/",
-    enforcement: "https://fssp.gov.ru/iss/ip",
-    accounts: "https://service.nalog.ru/bi.do"
+async function findEGRULCompany(inn) {
+
+    const data = await loadJSON(
+        "./data/egrul/" + inn + ".json",
+        true
+    );
+
+    if (data === null) {
+        return null;
+    }
+
+    if (
+        data.inn !== inn ||
+        typeof data.name !== "string" ||
+        !/^\d{13}$/.test(data.ogrn) ||
+        typeof data.statementDate !== "string" ||
+        !Array.isArray(data.participants)
+    ) {
+        throw new Error(
+            "Некорректная запись ЕГРЮЛ"
+        );
+    }
+
+    for (const participant of data.participants) {
+
+        if (
+            !participant ||
+            typeof participant !== "object"
+        ) {
+            throw new Error(
+                "Некорректные сведения об участнике"
+            );
+        }
+    }
+
+    return data;
+}
+
+
+// 8. РАСЧЕТ ВОЗРАСТА ОРГАНИЗАЦИИ
+
+function companyAge(registrationDate, statementDate) {
+
+    function parseDate(value) {
+
+        const match = /^(\d{2})\.(\d{2})\.(\d{4})$/
+            .exec(value || "");
+
+        if (!match) {
+            return null;
+        }
+
+        const day = Number(match[1]);
+        const month = Number(match[2]) - 1;
+        const year = Number(match[3]);
+
+        const date = new Date(
+            Date.UTC(year, month, day)
+        );
+
+        if (
+            date.getUTCFullYear() !== year ||
+            date.getUTCMonth() !== month ||
+            date.getUTCDate() !== day
+        ) {
+            return null;
+        }
+
+        return date;
+    }
+
+    const registered = parseDate(registrationDate);
+    const statement = parseDate(statementDate);
+
+    if (
+        !registered ||
+        !statement ||
+        registered > statement
+    ) {
+        return UNKNOWN;
+    }
+
+    let years =
+        statement.getUTCFullYear() -
+        registered.getUTCFullYear();
+
+    if (
+        statement.getUTCMonth() <
+            registered.getUTCMonth()
+        ||
+        (
+            statement.getUTCMonth() ===
+                registered.getUTCMonth()
+            &&
+            statement.getUTCDate() <
+                registered.getUTCDate()
+        )
+    ) {
+        years--;
+    }
+
+    return years +
+        " (полных лет на дату выписки)";
+}
+
+
+// 9. ОЦЕНКА УСТАВНОГО КАПИТАЛА
+
+function capitalAssessment(capital) {
+
+    if (!hasNumber(capital)) {
+        return UNKNOWN;
+    }
+
+    const value = Number(capital);
+
+    if (value <= 10000) {
+        return (
+            "Небольшой размер капитала. " +
+            "Требует внимания по комментарию юриста. " +
+            "Сам по себе не доказывает ненадежность."
+        );
+    }
+
+    if (value >= 500000) {
+        return (
+            "Положительный фактор по предварительному " +
+            "критерию юриста. Не является гарантией " +
+            "платежеспособности."
+        );
+    }
+
+    return (
+        "Промежуточный размер. " +
+        "Критерий оценки требует согласования."
+    );
+}
+
+
+// 10. ОБРАБОТКА УЧРЕДИТЕЛЕЙ
+
+const ownerKinds = {
+    individual: "Физическое лицо",
+    legal: "Юридическое лицо",
+    government: "Государственное участие",
+    municipal: "Муниципальное участие",
+    unknown: "Тип не установлен"
 };
 
+function ownershipData(data) {
 
-// 9. ФОРМИРОВАНИЕ КАРТОЧКИ
+    const owners = data.participants;
+
+    const knownShares = owners.length > 0 &&
+        owners.every(p =>
+            hasNumber(p.sharePercent) &&
+            Number(p.sharePercent) <= 100
+        );
+
+    const shareSum = knownShares
+        ? owners.reduce(
+            (sum, p) => sum + Number(p.sharePercent),
+            0
+        )
+        : null;
+
+    const nominalKnown = owners.length > 0 &&
+        owners.every(p => hasNumber(p.nominalRub));
+
+    const nominalSum = nominalKnown
+        ? owners.reduce(
+            (sum, p) => sum + Number(p.nominalRub),
+            0
+        )
+        : null;
+
+    const reconciled = (
+        data.sharesReconciled === true &&
+        shareSum !== null &&
+        Math.abs(shareSum - 100) < 0.000001 &&
+        nominalSum !== null &&
+        hasNumber(data.capitalRub) &&
+        Math.abs(
+            nominalSum - Number(data.capitalRub)
+        ) < 0.005
+    );
+
+    function byKind(kind) {
+
+        if (!owners.length) {
+            return UNKNOWN;
+        }
+
+        const selected = owners.filter(
+            p => p.kind === kind
+        );
+
+        if (!selected.length) {
+            return "В извлеченных записях не указаны";
+        }
+
+        const allKnown = selected.every(
+            p => hasNumber(p.sharePercent)
+        );
+
+        const percent = allKnown
+            ? selected.reduce(
+                (sum, p) => sum + Number(p.sharePercent),
+                0
+            )
+            : null;
+
+        return (
+            selected.length + " участн.; " +
+            formatPercent(percent)
+        );
+    }
+
+    return {
+        owners,
+        reconciled,
+        shareSum,
+        nominalSum,
+        individuals: byKind("individual"),
+        legal: byKind("legal"),
+        government: byKind("government"),
+        municipal: byKind("municipal")
+    };
+}
+
+
+// 11. ЗАПОЛНЕНИЕ РЕГИСТРАЦИОННЫХ СВЕДЕНИЙ
+
+function registrationValues(inn, data, tax) {
+
+    const values = {
+        "ИНН": inn + " (контрольные цифры верны)"
+    };
+
+    if (!data) {
+
+        if (tax?.record) {
+            values["Полное наименование"] =
+                tax.record.name +
+                " (из налоговой выгрузки)";
+        }
+
+        return values;
+    }
+
+    const okved = /^(\d+(?:\.\d+)*)\s+(.+)$/
+        .exec(data.mainOkved || "");
+
+    return {
+        ...values,
+
+        "Полное наименование":
+            data.name,
+
+        "ОГРН / ОГРНИП":
+            data.ogrn,
+
+        "КПП":
+            data.kpp,
+
+        "Дата регистрации":
+            data.registrationDate,
+
+        "Возраст организации":
+            companyAge(
+                data.registrationDate,
+                data.statementDate
+            ),
+
+        "Статус организации":
+            data.status,
+
+        "Юридический адрес":
+            data.address,
+
+        "Достоверность юридического адреса":
+            data.addressReliability,
+
+        "Основной вид деятельности":
+            okved ? okved[2] : data.mainOkved,
+
+        "Код ОКВЭД":
+            okved ? okved[1] : null,
+
+        "Руководитель":
+            data.director,
+
+        "Должность руководителя":
+            data.directorRole,
+
+        "Дата выписки":
+            data.statementDate
+    };
+}
+
+
+// 12. ЗАПОЛНЕНИЕ СВЕДЕНИЙ ОБ УЧРЕДИТЕЛЯХ
+
+function foundersValues(data, ownership) {
+
+    if (!data || !ownership) {
+        return {};
+    }
+
+    return {
+
+        "Количество участников":
+            ownership.owners.length || UNKNOWN,
+
+        "Состав участников":
+            ownership.owners.length
+                ? "См. подробный перечень ниже"
+                : UNKNOWN,
+
+        "Физические лица":
+            ownership.individuals,
+
+        "Юридические лица":
+            ownership.legal,
+
+        "Государственное участие":
+            ownership.government,
+
+        "Муниципальное участие":
+            ownership.municipal,
+
+        "Размеры долей в процентах":
+            formatPercent(ownership.shareSum),
+
+        "Номинальная стоимость долей":
+            formatRub(ownership.nominalSum),
+
+        "Структура собственности":
+            "Прямые участники по выписке. " +
+            "Конечные бенефициары и происхождение " +
+            "средств не проверены.",
+
+        "Размер уставного капитала":
+            formatRub(data.capitalRub),
+
+        "Оценка размера капитала":
+            capitalAssessment(data.capitalRub),
+
+        "Контроль распределения долей":
+            ownership.reconciled
+                ? "Суммы согласованы"
+                : "Требуется дополнительная проверка"
+    };
+}
+
+
+// 13. ЗАПОЛНЕНИЕ НАЛОГОВЫХ СВЕДЕНИЙ
+
+function taxValues(tax) {
+
+    if (!tax) {
+        return {};
+    }
+
+    const values = {
+        "Дата актуальности сведений":
+            tax.manifest.asOf
+    };
+
+    if (!tax.record) {
+
+        values["Налоговая задолженность"] =
+            "Запись в опубликованной выгрузке " +
+            "не найдена. Отсутствие задолженности " +
+            "не подтверждено.";
+
+        return values;
+    }
+
+    return {
+        ...values,
+
+        "Налоговая задолженность":
+            checkAmount(tax.totals.total),
+
+        "Недоимка":
+            checkAmount(tax.totals.arrears),
+
+        "Пени":
+            checkAmount(tax.totals.penalties),
+
+        "Штрафы":
+            checkAmount(tax.totals.fines)
+    };
+}
+
+
+// 14. ПОДРОБНЫЙ ПЕРЕЧЕНЬ УЧРЕДИТЕЛЕЙ
+
+function renderOwners(parent, ownership) {
+
+    if (!ownership?.owners.length) {
+        return;
+    }
+
+    checkDivider(parent);
+
+    checkText(
+        parent,
+        "h3",
+        "Участники организации"
+    );
+
+    ownership.owners.forEach((owner, index) => {
+
+        checkText(
+            parent,
+            "h4",
+            (index + 1) + ". " +
+            (owner.name || UNKNOWN)
+        );
+
+        checkRow(
+            parent,
+            "Тип участника",
+            ownerKinds[owner.kind] ||
+            "Тип не установлен"
+        );
+
+        checkRow(
+            parent,
+            "Размер доли",
+            formatPercent(owner.sharePercent)
+        );
+
+        checkRow(
+            parent,
+            "Номинальная стоимость",
+            formatRub(owner.nominalRub)
+        );
+
+        if (
+            hasNumber(owner.sharePercent) &&
+            Number(owner.sharePercent) <= 100
+        ) {
+
+            const track = document.createElement("div");
+
+            track.style.height = "8px";
+            track.style.background = "#dddddd";
+            track.style.margin = "8px 0";
+
+            const bar = document.createElement("div");
+
+            bar.style.height = "100%";
+            bar.style.background = "#777777";
+
+            bar.style.width =
+                Number(owner.sharePercent) + "%";
+
+            track.appendChild(bar);
+            parent.appendChild(track);
+        }
+
+        checkDivider(parent);
+    });
+}
+
+
+// 15. РАСШИФРОВКА НАЛОГОВ
+
+function renderTaxDetails(parent, tax) {
+
+    if (!tax?.record) {
+        return;
+    }
+
+    checkDivider(parent);
+
+    checkText(
+        parent,
+        "h3",
+        "Расшифровка задолженности"
+    );
+
+    for (const item of tax.record.items) {
+
+        checkText(parent, "strong", item.tax);
+
+        checkRow(
+            parent,
+            "Недоимка",
+            checkAmount(item.arrears)
+        );
+
+        checkRow(
+            parent,
+            "Пени",
+            checkAmount(item.penalties)
+        );
+
+        checkRow(
+            parent,
+            "Штрафы",
+            checkAmount(item.fines)
+        );
+
+        checkRow(
+            parent,
+            "Всего",
+            checkAmount(item.total)
+        );
+
+        checkDivider(parent);
+    }
+
+    checkRow(
+        parent,
+        "Исходный XML-файл",
+        tax.record.sourceFile
+    );
+}
+
+
+// 16. ФОРМИРОВАНИЕ ЕДИНОЙ КАРТОЧКИ
 
 function checkRender(
     inn,
-    data,
-    totals,
-    status,
-    message,
+    egrul,
+    tax,
+    egrulMessage,
+    taxMessage,
     elapsed
 ) {
 
-    const manifest = data?.manifest ?? null;
-    const record = data?.record ?? null;
+    const ownership = egrul
+        ? ownershipData(egrul)
+        : null;
 
     checkPanel.replaceChildren();
     checkPanel.hidden = false;
@@ -461,21 +1017,13 @@ function checkRender(
         "Карточка контрагента"
     );
 
-    if (record) {
-
-        checkText(
-            checkPanel,
-            "h3",
-            record.name
-        );
-
-        checkText(
-            checkPanel,
-            "p",
-            "Наименование из выгрузки ФНС. " +
-            "Не сверено с ЕГРЮЛ."
-        );
-    }
+    checkText(
+        checkPanel,
+        "h3",
+        egrul?.name ||
+        tax?.record?.name ||
+        "Наименование не установлено"
+    );
 
     checkRow(checkPanel, "ИНН", inn);
 
@@ -505,6 +1053,10 @@ function checkRender(
         APP_VERSION
     );
 
+    const partial =
+        (egrul ? 2 : 0) +
+        (tax ? 1 : 0);
+
     checkRow(
         checkPanel,
         "Полностью проверено блоков",
@@ -514,62 +1066,122 @@ function checkRender(
     checkRow(
         checkPanel,
         "Частично проверено блоков",
-        manifest ? "1 из 9" : "0 из 9"
+        partial + " из 9"
     );
 
     checkDivider(checkPanel);
 
 
-    // Краткий результат проверки
+    // КРАТКИЙ РЕЗУЛЬТАТ
 
     checkText(
         checkPanel,
-        "h3",
-        "Краткий результат"
+        "h2",
+        "Краткий результат проверки"
     );
 
-    checkText(
+    checkRow(
         checkPanel,
-        "p",
-        message
+        "ЕГРЮЛ",
+        egrulMessage
     );
 
-    if (record && totals) {
+    checkRow(
+        checkPanel,
+        "Налоговая база",
+        taxMessage
+    );
+
+    if (egrul) {
 
         checkRow(
             checkPanel,
-            "Задолженность по выгрузке ФНС",
-            checkAmount(totals.total)
+            "Дата выписки ЕГРЮЛ",
+            egrul.statementDate
         );
 
         checkRow(
             checkPanel,
-            "По состоянию на",
-            manifest.asOf
+            "Руководитель",
+            egrul.director
+        );
+
+        checkRow(
+            checkPanel,
+            "Уставный капитал",
+            formatRub(egrul.capitalRub)
+        );
+
+        checkRow(
+            checkPanel,
+            "Количество участников",
+            egrul.participants.length || UNKNOWN
+        );
+    }
+
+    if (tax?.record) {
+
+        checkRow(
+            checkPanel,
+            "Задолженность",
+            checkAmount(tax.totals.total)
+        );
+
+        checkRow(
+            checkPanel,
+            "Дата налоговых сведений",
+            tax.manifest.asOf
         );
     }
 
     checkDivider(checkPanel);
 
 
-    // Формируем девять разделов
+    // ФОРМИРУЕМ ДЕВЯТЬ РАЗДЕЛОВ
+
+    const values = {
+
+        registration:
+            registrationValues(inn, egrul, tax),
+
+        founders:
+            foundersValues(egrul, ownership),
+
+        taxes:
+            taxValues(tax)
+    };
+
+    const statuses = {
+
+        registration:
+            egrul
+                ? "проверено частично"
+                : "не проверено",
+
+        founders:
+            egrul
+                ? "проверено частично"
+                : "не проверено",
+
+        taxes:
+            tax?.record
+                ? "проверено частично"
+                : tax
+                    ? "запись не найдена"
+                    : "не проверено"
+    };
 
     for (const group of checkGroups) {
 
         const details = document.createElement("details");
 
-        const isTax = group.id === "taxes";
-
-        details.style.margin = "10px 0";
-        details.style.padding = "12px";
-        details.style.border = "1px solid #999";
-        details.style.borderRadius = "4px";
+        details.open = false;
 
         checkText(
             details,
             "summary",
             group.title + " — " +
-            (isTax ? status : "не проверено")
+            (statuses[group.id] || "не проверено")
         );
 
         checkRow(
@@ -578,184 +1190,91 @@ function checkRender(
             group.source
         );
 
-        if (isTax) {
-
-            details.open = true;
+        if (
+            group.id === "registration" ||
+            group.id === "founders"
+        ) {
 
             checkText(
                 details,
                 "p",
-                message
+                egrulMessage
             );
 
-            if (manifest) {
+            if (egrul) {
+                checkRow(
+                    details,
+                    "Дата выписки",
+                    egrul.statementDate
+                );
+            }
+        }
+
+        if (group.id === "taxes") {
+
+            checkText(
+                details,
+                "p",
+                taxMessage
+            );
+
+            if (tax) {
 
                 checkRow(
                     details,
                     "Организаций в выгрузке",
-                    manifest.organizations.toLocaleString("ru-RU")
+                    tax.manifest.organizations
+                        .toLocaleString("ru-RU")
                 );
 
                 checkRow(
                     details,
                     "Дата сведений",
-                    manifest.asOf
+                    tax.manifest.asOf
                 );
 
                 checkRow(
                     details,
                     "Дата формирования документов",
-                    manifest.documentDate
-                );
-
-                checkRow(
-                    details,
-                    "Режим",
-                    "Поиск по опубликованной выгрузке ФНС"
+                    tax.manifest.documentDate
                 );
             }
         }
 
         for (const field of group.fields) {
 
-            let value = "не проверено";
-
-            if (
-                group.id === "registration" &&
-                field === "ИНН"
-            ) {
-                value = inn +
-                    " (контрольные цифры верны)";
-            }
-
-            if (
-                group.id === "registration" &&
-                field === "Полное наименование" &&
-                record
-            ) {
-                value = record.name +
-                    " (по выгрузке ФНС, без сверки с ЕГРЮЛ)";
-            }
-
-            if (isTax && manifest) {
-
-                if (field === "Дата актуальности сведений") {
-                    value = manifest.asOf;
-                }
-
-                if (
-                    field === "Налоговая задолженность" &&
-                    !record
-                ) {
-                    value =
-                        "Запись в опубликованной выгрузке " +
-                        "не найдена. Текущая задолженность " +
-                        "не установлена.";
-                }
-            }
-
-            if (isTax && record && totals) {
-
-                const values = {
-                    "Налоговая задолженность":
-                        checkAmount(totals.total),
-
-                    "Недоимка":
-                        checkAmount(totals.arrears),
-
-                    "Пени":
-                        checkAmount(totals.penalties),
-
-                    "Штрафы":
-                        checkAmount(totals.fines),
-
-                    "Дата актуальности сведений":
-                        manifest.asOf
-                };
-
-                value = values[field] ?? value;
-            }
-
-            checkRow(details, field, value);
-        }
-
-
-        // Расшифровка налоговой задолженности
-
-        if (isTax && record && totals) {
-
-            checkDivider(details);
-
-            checkText(
-                details,
-                "h3",
-                "Расшифровка задолженности"
-            );
-
-            for (const item of record.items) {
-
-                checkText(
-                    details,
-                    "strong",
-                    item.tax
-                );
-
-                checkRow(
-                    details,
-                    "Недоимка",
-                    checkAmount(item.arrears)
-                );
-
-                checkRow(
-                    details,
-                    "Пени",
-                    checkAmount(item.penalties)
-                );
-
-                checkRow(
-                    details,
-                    "Штрафы",
-                    checkAmount(item.fines)
-                );
-
-                checkRow(
-                    details,
-                    "Всего",
-                    checkAmount(item.total)
-                );
-
-                checkDivider(details);
-            }
+            const value =
+                values[group.id]?.[field];
 
             checkRow(
                 details,
-                "Исходный XML-файл",
-                record.sourceFile
+                field,
+                value ?? UNKNOWN
             );
         }
 
+        if (group.id === "founders") {
+            renderOwners(details, ownership);
+        }
 
-        // Переход к официальному источнику
+        if (group.id === "taxes") {
+            renderTaxDetails(details, tax);
+        }
 
-        if (sourceLinks[group.id]) {
+        if (group.url) {
 
-            const link = checkText(
+            checkLink(
                 details,
-                "a",
+                group.url,
                 "Открыть официальный источник"
             );
-
-            link.href = sourceLinks[group.id];
-
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
         }
 
         checkPanel.appendChild(details);
     }
 
 
-    // 10. ИТОГОВОЕ ЗАКЛЮЧЕНИЕ
+    // 17. ПРЕДВАРИТЕЛЬНОЕ ЗАКЛЮЧЕНИЕ
 
     checkDivider(checkPanel);
 
@@ -765,57 +1284,84 @@ function checkRender(
         "Предварительное заключение"
     );
 
-    if (record && totals.total > 0) {
+    let signals = 0;
+
+    if (
+        egrul &&
+        hasNumber(egrul.capitalRub) &&
+        Number(egrul.capitalRub) <= 10000
+    ) {
+
+        signals++;
 
         checkText(
             checkPanel,
             "p",
-            "В официальной выгрузке ФНС на " +
-            manifest.asOf +
+            "Требует внимания: небольшой уставный " +
+            "капитал — " +
+            formatRub(egrul.capitalRub) + "."
+        );
+    }
+
+    if (tax?.record && tax.totals.total > 0) {
+
+        signals++;
+
+        checkText(
+            checkPanel,
+            "p",
+            "Требует внимания: в выгрузке ФНС на " +
+            tax.manifest.asOf +
             " отражена задолженность " +
-            checkAmount(totals.total) +
+            checkAmount(tax.totals.total) +
             ". Необходимо уточнить ее актуальное состояние."
         );
+    }
 
-    } else if (record && totals.total === 0) {
+    if (ownership && !ownership.reconciled) {
+
+        signals++;
 
         checkText(
             checkPanel,
             "p",
-            "В найденной записи итоговая сумма равна нулю. " +
-            "Это не подтверждает отсутствие задолженности " +
-            "на текущую дату."
+            "Требуется дополнительная проверка " +
+            "состава участников и распределения долей."
         );
+    }
 
-    } else if (manifest) {
+    checkRow(
+        checkPanel,
+        "Выявлено обстоятельств для внимания",
+        signals
+    );
+
+    if (!egrul) {
 
         checkText(
             checkPanel,
             "p",
-            "Запись о контрагенте в опубликованной " +
-            "выгрузке задолженности ФНС не найдена. " +
-            "Это не является подтверждением " +
-            "отсутствия задолженности."
+            "Регистрационные сведения и учредители " +
+            "не подтверждены."
         );
+    }
 
-    } else {
+    if (!tax?.record) {
 
         checkText(
             checkPanel,
             "p",
-            "Налоговую задолженность установить не удалось."
+            "Отсутствие налоговой задолженности " +
+            "не подтверждено."
         );
     }
 
     checkText(
         checkPanel,
         "p",
-        "Окончательная оценка контрагента невозможна: " +
-        "остальные источники еще не подключены."
+        "Окончательная оценка контрагента невозможна. " +
+        "Необходимо завершить остальные проверки."
     );
-
-
-    // Будущие функции
 
     checkText(
         checkPanel,
@@ -831,17 +1377,23 @@ function checkRender(
 }
 
 
-// 11. ЗАПУСК ПРОВЕРКИ
+// 18. ОСНОВНАЯ ФУНКЦИЯ ПРОВЕРКИ
 
 async function checkCompany() {
+
+    const button = document.getElementById(
+        "checkButton"
+    );
+
+    if (button.disabled) {
+        return;
+    }
 
     const run = ++checkRun;
 
     const started = performance.now();
 
     const inn = checkInput.value.trim();
-
-    const button = document.getElementById("checkButton");
 
     checkPanel.replaceChildren();
     checkPanel.hidden = true;
@@ -863,8 +1415,8 @@ async function checkCompany() {
             inn,
             null,
             null,
-            "не проверено",
-            "Текущая база содержит только юридические лица.",
+            "Проверка ИП пока не подключена.",
+            "Налоговая база предназначена для юридических лиц.",
             (performance.now() - started) / 1000
         );
 
@@ -874,60 +1426,99 @@ async function checkCompany() {
     button.disabled = true;
 
     checkResult.textContent =
-        "Выполняется поиск в базе ФНС…";
+        "Получаем сведения ЕГРЮЛ и ФНС…";
 
     try {
 
-        const data = await findFNSCompany(inn);
+        // Оба источника запрашиваются одновременно
 
-        const totals = data.record
-            ? checkDebtTotals(data.record)
-            : null;
+        const results = await Promise.allSettled([
+            findEGRULCompany(inn),
+            findFNSCompany(inn)
+        ]);
 
         if (run !== checkRun) {
             return;
         }
 
-        const elapsed =
-            (performance.now() - started) / 1000;
+        const egrulResult = results[0];
+        const taxResult = results[1];
+
+        const egrul =
+            egrulResult.status === "fulfilled"
+                ? egrulResult.value
+                : null;
+
+        const tax =
+            taxResult.status === "fulfilled"
+                ? taxResult.value
+                : null;
+
+        let egrulMessage;
+
+        if (egrulResult.status === "rejected") {
+
+            egrulMessage =
+                "Ошибка получения ЕГРЮЛ: " +
+                egrulResult.reason.message;
+
+        } else if (egrul) {
+
+            egrulMessage =
+                "Сведения из сохраненной выписки ЕГРЮЛ " +
+                "от " + egrul.statementDate +
+                ". Не онлайн-запрос.";
+
+        } else {
+
+            egrulMessage =
+                "В тестовой базе нет сохраненной " +
+                "выписки по этому ИНН. " +
+                "Сведения ЕГРЮЛ не проверены.";
+        }
+
+        let taxMessage;
+
+        if (taxResult.status === "rejected") {
+
+            taxMessage =
+                "Ошибка получения налоговой базы: " +
+                taxResult.reason.message;
+
+        } else if (tax?.record) {
+
+            taxMessage =
+                "Организация найдена в выгрузке ФНС.";
+
+        } else {
+
+            taxMessage =
+                "Запись в выгрузке задолженности " +
+                "не найдена. Отсутствие задолженности " +
+                "не подтверждено.";
+        }
 
         checkResult.textContent =
             "Автоматический поиск завершен.";
 
         checkRender(
             inn,
-            data,
-            totals,
-
-            data.record
-                ? "проверено частично"
-                : "запись не найдена",
-
-            data.record
-                ? "Организация найдена в выгрузке ФНС."
-                : "Запись в выгрузке задолженности отсутствует. " +
-                  "Отсутствие задолженности не подтверждено.",
-
-            elapsed
+            egrul,
+            tax,
+            egrulMessage,
+            taxMessage,
+            (performance.now() - started) / 1000
         );
 
     } catch (error) {
 
-        if (run !== checkRun) {
-            return;
+        if (run === checkRun) {
+
+            checkResult.textContent =
+                "Ошибка проверки: " + error.message;
+
+            checkPanel.hidden = true;
         }
-
-        checkResult.textContent =
-            "Ошибка получения сведений ФНС.";
-
-        checkRender(
-            inn,
-            null,
-            null,
-            "источник недоступен",
-            "Не удалось получить данные: " + error.message,
-            (performance.now() - started) / 1000
-        );
 
     } finally {
 
@@ -938,7 +1529,7 @@ async function checkCompany() {
 }
 
 
-// 12. СБРОС ПРИ ИЗМЕНЕНИИ ИНН
+// 19. СБРОС ПРИ ИЗМЕНЕНИИ ИНН
 
 checkInput.addEventListener("input", function () {
 
@@ -949,40 +1540,52 @@ checkInput.addEventListener("input", function () {
 
     checkResult.textContent = "";
 
-    document.getElementById("checkButton").disabled = false;
+    document.getElementById(
+        "checkButton"
+    ).disabled = false;
 });
 
 
-// 13. СТАТУС ИСТОЧНИКОВ
+// 20. ОБНОВЛЕНИЕ СТАТУСОВ ИСТОЧНИКОВ
 
 for (
     const details of
     document.querySelectorAll("#sources details")
 ) {
 
-    const summary = details.querySelector("summary");
+    const summary =
+        details.querySelector("summary");
 
-    if (
-        summary &&
-        summary.textContent.trim() ===
-        "Открытые данные ФНС"
-    ) {
+    if (!summary) {
+        continue;
+    }
 
-        for (const p of details.querySelectorAll("p")) {
+    const title = summary.textContent.trim();
 
-            if (p.textContent.includes("Статус:")) {
+    for (const p of details.querySelectorAll("p")) {
 
-                p.textContent =
-                    "Статус: поиск по полной выгрузке " +
-                    "налоговой задолженности подключен. " +
-                    "Доступность проверяется при запросе.";
-            }
+        if (!p.textContent.includes("Статус:")) {
+            continue;
+        }
+
+        if (title === "ЕГРЮЛ / ЕГРИП") {
+
+            p.textContent =
+                "Статус: подключена тестовая выписка ЕГРЮЛ. " +
+                "Онлайн-получение в разработке.";
+        }
+
+        if (title === "Открытые данные ФНС") {
+
+            p.textContent =
+                "Статус: подключена полная выгрузка " +
+                "налоговой задолженности ФНС.";
         }
     }
 }
 
 
-// 14. ОБНОВЛЕНИЕ ВЕРСИИ
+// 21. ОБНОВЛЕНИЕ ВЕРСИИ
 
 for (
     const p of
