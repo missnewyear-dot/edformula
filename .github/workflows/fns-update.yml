@@ -1,0 +1,114 @@
+
+name: FNS Database Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      archive_url:
+        description: "Ссылка на ZIP-архив ФНС"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  inspect-fns:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Download FNS database
+        env:
+          FNS_URL: ${{ inputs.archive_url }}
+
+        run: |
+          echo "Проверка ссылки ФНС"
+
+          if [[ ! "$FNS_URL" =~ ^https://file\.nalog\.ru/opendata/7707329152-debtam/data-[0-9]+-structure-[0-9]+\.zip$ ]]; then
+            echo "Ошибка: неверная ссылка на архив ФНС"
+            exit 1
+          fi
+
+          curl --fail --location \
+            --connect-timeout 30 \
+            --max-time 600 \
+            --max-filesize 500000000 \
+            --retry 2 \
+            "$FNS_URL" \
+            --output fns_debts.zip
+
+          echo "Архив скачан"
+          ls -lh fns_debts.zip
+
+      - name: Inspect database
+        run: |
+          python3 <<'PYTHON'
+          import zipfile
+          import os
+          import xml.etree.ElementTree as ET
+
+          path = "fns_debts.zip"
+
+          with zipfile.ZipFile(path) as archive:
+
+              files = [
+                  f for f in archive.infolist()
+                  if f.filename.lower().endswith(".xml")
+              ]
+
+              if not files:
+                  raise RuntimeError("В архиве нет XML-файлов")
+
+              print("=" * 50)
+              print("БАЗА ДАННЫХ ФНС")
+              print("=" * 50)
+
+              print("Размер архива:",
+                    round(os.path.getsize(path) / 1024**2, 2),
+                    "МБ")
+
+              print("Количество XML-файлов:",
+                    len(files))
+
+              print("Размер после распаковки:",
+                    round(sum(f.file_size for f in files) / 1024**2, 2),
+                    "МБ")
+
+              print("Первый файл:",
+                    files[0].filename)
+
+              with archive.open(files[0]) as xml:
+                  root = ET.parse(xml).getroot()
+
+              documents = root.findall("Документ")
+
+              if not documents:
+                  raise RuntimeError("Не найдены записи организаций")
+
+              first = documents[0]
+              company = first.find("СведНП")
+
+              if company is None:
+                  raise RuntimeError("Не найден блок СведНП")
+
+              print("Организаций в первом XML:",
+                    len(documents))
+
+              print("Дата сведений:",
+                    first.get("ДатаСост"))
+
+              print("Дата документа:",
+                    first.get("ДатаДок"))
+
+              print("Первый ИНН:",
+                    company.get("ИННЮЛ"))
+
+              print("Первое наименование:",
+                    company.get("НаимОрг"))
+
+              print("=" * 50)
+              print("Диагностика завершена успешно")
+              print("=" * 50)
+
+          PYTHON
