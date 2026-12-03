@@ -2,8 +2,11 @@
 // ==================================================
 // ЕДИНАЯ ФОРМУЛА
 // Модуль проверки контрагентов
-// Версия 0.3
+// Версия 0.4
+// Полная поисковая база налоговой задолженности ФНС
 // ==================================================
+
+const APP_VERSION = "0.4";
 
 
 // 1. СТРУКТУРА ПРОВЕРКИ
@@ -70,7 +73,7 @@ const checkGroups = [
     {
         id: "taxes",
         title: "Налоги и задолженности",
-        source: "ФНС / Прозрачный бизнес",
+        source: "ФНС России",
         fields: [
             "Налоговая задолженность",
             "Недоимка",
@@ -177,11 +180,9 @@ function validateINN(inn) {
         ) % 11 % 10;
 
     if (digits.length === 10) {
-
         return digits[9] === checksum(
             [2, 4, 10, 3, 5, 9, 4, 6, 8]
         );
-
     }
 
     return (
@@ -196,29 +197,24 @@ function validateINN(inn) {
 }
 
 
-// 3. СОЗДАНИЕ ОБЛАСТИ РЕЗУЛЬТАТОВ
+// 3. ОБЛАСТЬ РЕЗУЛЬТАТОВ
+
+const checkInput = document.getElementById("inn");
+const checkResult = document.getElementById("result");
 
 const checkPanel = document.createElement("div");
 
 checkPanel.id = "checkPanel";
 checkPanel.hidden = true;
 
-const checkResult =
-    document.getElementById("result");
-
-const checkInput =
-    document.getElementById("inn");
-
 checkResult.after(checkPanel);
 
 let checkRun = 0;
 
 
-// 4. ФОРМАТИРОВАНИЕ ДЕНЕЖНЫХ СУММ
+// 4. ФОРМАТИРОВАНИЕ
 
-// В базе ФНС суммы хранятся в копейках.
-
-const checkMoney = new Intl.NumberFormat(
+const moneyFormat = new Intl.NumberFormat(
     "ru-RU",
     {
         style: "currency",
@@ -226,11 +222,9 @@ const checkMoney = new Intl.NumberFormat(
     }
 );
 
-const checkAmount = cents =>
-    checkMoney.format(cents / 100);
-
-
-// 5. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+function checkAmount(value) {
+    return moneyFormat.format(value / 100);
+}
 
 function checkText(parent, tag, text) {
 
@@ -243,7 +237,6 @@ function checkText(parent, tag, text) {
     return element;
 }
 
-
 function checkRow(parent, name, value) {
 
     const row = document.createElement("p");
@@ -251,56 +244,119 @@ function checkRow(parent, name, value) {
     checkText(row, "strong", name + ": ");
 
     row.appendChild(
-        document.createTextNode(value)
+        document.createTextNode(String(value))
     );
 
     parent.appendChild(row);
 }
 
+function checkDivider(parent) {
+    parent.appendChild(document.createElement("hr"));
+}
 
-// 6. ЗАГРУЗКА БАЗЫ ФНС
 
-async function checkLoadDebts() {
+// 5. ЗАГРУЗКА JSON
 
-    const response = await fetch(
-        "./fns_debts.json",
-        {
-            cache: "no-store"
-        }
+async function loadJSON(path) {
+
+    const controller = new AbortController();
+
+    const timeout = setTimeout(
+        () => controller.abort(),
+        15000
     );
 
-    if (!response.ok) {
+    try {
 
-        throw new Error(
-            "Ошибка загрузки базы: HTTP " +
-            response.status
-        );
+        const response = await fetch(path, {
+            cache: "no-store",
+            signal: controller.signal
+        });
 
+        if (!response.ok) {
+            throw new Error(
+                "HTTP " + response.status +
+                ": " + path
+            );
+        }
+
+        return await response.json();
+
+    } finally {
+        clearTimeout(timeout);
     }
+}
 
-    const db = await response.json();
+
+// 6. ПОИСК ПО ПОЛНОЙ БАЗЕ ФНС
+
+async function findFNSCompany(inn) {
+
+    const shard = inn.slice(-3);
+
+    const [manifest, database] = await Promise.all([
+        loadJSON("./fns_database/manifest.json"),
+        loadJSON("./fns_database/" + shard + ".json")
+    ]);
 
     if (
-        db.version !== 1 ||
-        db.scope !== "sample" ||
-        db.unit !== "kopecks" ||
-        typeof db.asOf !== "string" ||
-        typeof db.documentDate !== "string" ||
-        typeof db.sourceFile !== "string" ||
-        !db.records ||
-        typeof db.records !== "object" ||
-        Array.isArray(db.records) ||
-        db.count !== Object.keys(db.records).length ||
-        db.count < 1
+        manifest.version !== 1 ||
+        manifest.dataset !== "7707329152-debtam" ||
+        manifest.scope !== "archive" ||
+        manifest.unit !== "kopecks" ||
+        manifest.shards !== 1000 ||
+        !Number.isSafeInteger(manifest.organizations) ||
+        manifest.organizations < 1 ||
+        typeof manifest.asOf !== "string" ||
+        typeof manifest.documentDate !== "string"
     ) {
-
         throw new Error(
-            "Неожиданный формат базы ФНС"
+            "Некорректный паспорт базы ФНС"
         );
-
     }
 
-    return db;
+    if (
+        database.version !== 1 ||
+        database.scope !== "archive" ||
+        database.unit !== "kopecks" ||
+        database.shard !== shard ||
+        database.asOf !== manifest.asOf ||
+        database.documentDate !== manifest.documentDate ||
+        !database.records ||
+        typeof database.records !== "object" ||
+        Array.isArray(database.records) ||
+        database.count !== Object.keys(database.records).length
+    ) {
+        throw new Error(
+            "Некорректная часть базы ФНС"
+        );
+    }
+
+    const record = Object.prototype.hasOwnProperty.call(
+        database.records,
+        inn
+    )
+        ? database.records[inn]
+        : null;
+
+    if (
+        record &&
+        (
+            record.asOf !== manifest.asOf ||
+            record.documentDate !== manifest.documentDate ||
+            typeof record.sourceFile !== "string"
+        )
+    ) {
+        throw new Error(
+            "Даты или источник записи не совпадают"
+        );
+    }
+
+    return {
+        manifest,
+        record,
+        shard
+    };
 }
 
 
@@ -313,11 +369,9 @@ function checkDebtTotals(record) {
         !Array.isArray(record.items) ||
         !record.items.length
     ) {
-
         throw new Error(
             "Некорректная запись организации"
         );
-
     }
 
     const totals = {
@@ -330,11 +384,9 @@ function checkDebtTotals(record) {
     for (const item of record.items) {
 
         if (typeof item.tax !== "string") {
-
             throw new Error(
-                "Нет названия платежа"
+                "Не указан вид платежа"
             );
-
         }
 
         for (const key of Object.keys(totals)) {
@@ -343,23 +395,18 @@ function checkDebtTotals(record) {
                 !Number.isSafeInteger(item[key]) ||
                 item[key] < 0
             ) {
-
                 throw new Error(
-                    "Некорректная сумма задолженности"
+                    "Некорректная денежная сумма"
                 );
-
             }
 
             totals[key] += item[key];
 
             if (!Number.isSafeInteger(totals[key])) {
-
                 throw new Error(
-                    "Слишком большая сумма"
+                    "Превышен допустимый размер суммы"
                 );
-
             }
-
         }
 
         if (
@@ -367,45 +414,52 @@ function checkDebtTotals(record) {
             item.penalties +
             item.fines !== item.total
         ) {
-
             throw new Error(
-                "Суммы задолженности не совпадают"
+                "Несовпадение сумм задолженности"
             );
-
         }
-
     }
 
     return totals;
 }
 
 
-// 8. ФОРМИРОВАНИЕ КАРТОЧКИ КОНТРАГЕНТА
+// 8. ССЫЛКИ НА ИСТОЧНИКИ
+
+const sourceLinks = {
+    registration: "https://egrul.nalog.ru/",
+    founders: "https://egrul.nalog.ru/",
+    finance: "https://bo.nalog.gov.ru/",
+    taxes: "https://www.nalog.gov.ru/opendata/7707329152-debtam/",
+    courts: "https://kad.arbitr.ru/",
+    bankruptcy: "https://fedresurs.ru/",
+    enforcement: "https://fssp.gov.ru/iss/ip",
+    accounts: "https://service.nalog.ru/bi.do"
+};
+
+
+// 9. ФОРМИРОВАНИЕ КАРТОЧКИ
 
 function checkRender(
     inn,
-    db,
-    record,
+    data,
     totals,
     status,
-    message
+    message,
+    elapsed
 ) {
 
+    const manifest = data?.manifest ?? null;
+    const record = data?.record ?? null;
+
     checkPanel.replaceChildren();
-
     checkPanel.hidden = false;
-
-
-    // Заголовок карточки
 
     checkText(
         checkPanel,
         "h2",
         "Карточка контрагента"
     );
-
-
-    // Наименование организации из базы ФНС
 
     if (record) {
 
@@ -421,17 +475,9 @@ function checkRender(
             "Наименование из выгрузки ФНС. " +
             "Не сверено с ЕГРЮЛ."
         );
-
     }
 
-
-    // Основная информация
-
-    checkRow(
-        checkPanel,
-        "ИНН",
-        inn
-    );
+    checkRow(checkPanel, "ИНН", inn);
 
     checkRow(
         checkPanel,
@@ -449,15 +495,14 @@ function checkRender(
 
     checkRow(
         checkPanel,
-        "Версия модуля",
-        "0.3 — налоговая выборка ФНС"
+        "Время автоматического поиска",
+        elapsed.toFixed(2) + " сек."
     );
 
     checkRow(
         checkPanel,
-        "Режим",
-        "Проверка по загруженному фрагменту базы, " +
-        "не онлайн-запрос в ФНС"
+        "Версия приложения",
+        APP_VERSION
     );
 
     checkRow(
@@ -469,46 +514,62 @@ function checkRender(
     checkRow(
         checkPanel,
         "Частично проверено блоков",
-        record ? "1 из 9" : "0 из 9"
+        manifest ? "1 из 9" : "0 из 9"
     );
 
-    checkRow(
+    checkDivider(checkPanel);
+
+
+    // Краткий результат проверки
+
+    checkText(
         checkPanel,
-        "Поиск в налоговой выборке",
+        "h3",
+        "Краткий результат"
+    );
+
+    checkText(
+        checkPanel,
+        "p",
         message
     );
 
-    checkPanel.appendChild(
-        document.createElement("hr")
-    );
+    if (record && totals) {
+
+        checkRow(
+            checkPanel,
+            "Задолженность по выгрузке ФНС",
+            checkAmount(totals.total)
+        );
+
+        checkRow(
+            checkPanel,
+            "По состоянию на",
+            manifest.asOf
+        );
+    }
+
+    checkDivider(checkPanel);
 
 
-    // Формируем все разделы проверки
+    // Формируем девять разделов
 
     for (const group of checkGroups) {
 
-        const details =
-            document.createElement("details");
+        const details = document.createElement("details");
+
+        const isTax = group.id === "taxes";
 
         details.style.margin = "10px 0";
         details.style.padding = "12px";
         details.style.border = "1px solid #999";
         details.style.borderRadius = "4px";
 
-        const isTax = group.id === "taxes";
-
-
-        // Заголовок раздела
-
         checkText(
             details,
             "summary",
             group.title + " — " +
-            (
-                isTax
-                    ? status
-                    : "не проверено"
-            )
+            (isTax ? status : "не проверено")
         );
 
         checkRow(
@@ -516,9 +577,6 @@ function checkRender(
             "Источник",
             group.source
         );
-
-
-        // Автоматически раскрываем налоговый блок
 
         if (isTax) {
 
@@ -530,47 +588,77 @@ function checkRender(
                 message
             );
 
-            if (db) {
+            if (manifest) {
 
                 checkRow(
                     details,
-                    "Охват базы",
-                    "Один файл, " +
-                    db.count +
-                    " организаций; неполная выгрузка"
+                    "Организаций в выгрузке",
+                    manifest.organizations.toLocaleString("ru-RU")
                 );
 
                 checkRow(
                     details,
-                    "Состояние на",
-                    db.asOf
+                    "Дата сведений",
+                    manifest.asOf
                 );
 
                 checkRow(
                     details,
                     "Дата формирования документов",
-                    db.documentDate
+                    manifest.documentDate
                 );
 
+                checkRow(
+                    details,
+                    "Режим",
+                    "Поиск по опубликованной выгрузке ФНС"
+                );
             }
-
         }
-
-
-        // Заполняем поля проверки
 
         for (const field of group.fields) {
 
             let value = "не проверено";
 
+            if (
+                group.id === "registration" &&
+                field === "ИНН"
+            ) {
+                value = inn +
+                    " (контрольные цифры верны)";
+            }
+
+            if (
+                group.id === "registration" &&
+                field === "Полное наименование" &&
+                record
+            ) {
+                value = record.name +
+                    " (по выгрузке ФНС, без сверки с ЕГРЮЛ)";
+            }
+
+            if (isTax && manifest) {
+
+                if (field === "Дата актуальности сведений") {
+                    value = manifest.asOf;
+                }
+
+                if (
+                    field === "Налоговая задолженность" &&
+                    !record
+                ) {
+                    value =
+                        "Запись в опубликованной выгрузке " +
+                        "не найдена. Текущая задолженность " +
+                        "не установлена.";
+                }
+            }
+
             if (isTax && record && totals) {
 
                 const values = {
-
                     "Налоговая задолженность":
-                        checkAmount(totals.total) +
-                        " (итог по платежам, пеням " +
-                        "и штрафам в выгрузке)",
+                        checkAmount(totals.total),
 
                     "Недоимка":
                         checkAmount(totals.arrears),
@@ -582,26 +670,21 @@ function checkRender(
                         checkAmount(totals.fines),
 
                     "Дата актуальности сведений":
-                        db.asOf
-
+                        manifest.asOf
                 };
 
                 value = values[field] ?? value;
-
             }
 
-            checkRow(
-                details,
-                field,
-                value
-            );
-
+            checkRow(details, field, value);
         }
 
 
-        // Подробная расшифровка задолженности
+        // Расшифровка налоговой задолженности
 
-        if (isTax && record) {
+        if (isTax && record && totals) {
+
+            checkDivider(details);
 
             checkText(
                 details,
@@ -641,59 +724,45 @@ function checkRender(
                     checkAmount(item.total)
                 );
 
-                details.appendChild(
-                    document.createElement("hr")
-                );
-
+                checkDivider(details);
             }
 
+            checkRow(
+                details,
+                "Исходный XML-файл",
+                record.sourceFile
+            );
         }
 
 
-        // Ссылка на официальный источник
+        // Переход к официальному источнику
 
-        if (isTax) {
+        if (sourceLinks[group.id]) {
 
             const link = checkText(
                 details,
                 "a",
-                "Официальный набор открытых данных ФНС"
+                "Открыть официальный источник"
             );
 
-            link.href =
-                "https://www.nalog.gov.ru/opendata/7707329152-debtam/";
+            link.href = sourceLinks[group.id];
 
             link.target = "_blank";
-
             link.rel = "noopener noreferrer";
-
-            if (db) {
-
-                checkRow(
-                    details,
-                    "Исходный файл",
-                    db.sourceFile
-                );
-
-            }
-
         }
 
         checkPanel.appendChild(details);
-
     }
 
 
-    // 9. ИТОГОВОЕ ЗАКЛЮЧЕНИЕ
+    // 10. ИТОГОВОЕ ЗАКЛЮЧЕНИЕ
 
-    checkPanel.appendChild(
-        document.createElement("hr")
-    );
+    checkDivider(checkPanel);
 
     checkText(
         checkPanel,
         "h2",
-        "Итоговое заключение"
+        "Предварительное заключение"
     );
 
     if (record && totals.total > 0) {
@@ -701,13 +770,11 @@ function checkRender(
         checkText(
             checkPanel,
             "p",
-            "В выгрузке ФНС на " +
-            db.asOf +
-            " отражена задолженность: " +
+            "В официальной выгрузке ФНС на " +
+            manifest.asOf +
+            " отражена задолженность " +
             checkAmount(totals.total) +
-            ". Необходимо уточнить актуальное " +
-            "состояние задолженности и согласовать " +
-            "оценку с юристом."
+            ". Необходимо уточнить ее актуальное состояние."
         );
 
     } else if (record && totals.total === 0) {
@@ -715,9 +782,20 @@ function checkRender(
         checkText(
             checkPanel,
             "p",
-            "В найденной записи ФНС итоговая сумма " +
-            "составляет 0 рублей. Это не подтверждает " +
-            "отсутствие задолженности на текущую дату."
+            "В найденной записи итоговая сумма равна нулю. " +
+            "Это не подтверждает отсутствие задолженности " +
+            "на текущую дату."
+        );
+
+    } else if (manifest) {
+
+        checkText(
+            checkPanel,
+            "p",
+            "Запись о контрагенте в опубликованной " +
+            "выгрузке задолженности ФНС не найдена. " +
+            "Это не является подтверждением " +
+            "отсутствия задолженности."
         );
 
     } else {
@@ -725,52 +803,48 @@ function checkRender(
         checkText(
             checkPanel,
             "p",
-            "Недостаточно данных. Отсутствие записи " +
-            "не подтверждает отсутствие задолженности."
+            "Налоговую задолженность установить не удалось."
         );
-
     }
 
     checkText(
         checkPanel,
         "p",
-        "Общая оценка контрагента невозможна: " +
-        "остальные критерии не проверены."
+        "Окончательная оценка контрагента невозможна: " +
+        "остальные источники еще не подключены."
     );
 
 
-    // Кнопки будущих модулей
+    // Будущие функции
 
-    for (const name of [
-        "Сохранить проверку",
+    checkText(
+        checkPanel,
+        "button",
+        "Сохранить проверку"
+    ).disabled = true;
+
+    checkText(
+        checkPanel,
+        "button",
         "Скачать отчет"
-    ]) {
-
-        checkText(
-            checkPanel,
-            "button",
-            name
-        ).disabled = true;
-
-    }
-
+    ).disabled = true;
 }
 
 
-// 10. ОСНОВНАЯ ФУНКЦИЯ ПРОВЕРКИ
+// 11. ЗАПУСК ПРОВЕРКИ
 
 async function checkCompany() {
 
     const run = ++checkRun;
 
+    const started = performance.now();
+
     const inn = checkInput.value.trim();
 
+    const button = document.getElementById("checkButton");
+
     checkPanel.replaceChildren();
-
     checkPanel.hidden = true;
-
-
-    // Проверяем правильность ИНН
 
     if (!validateINN(inn)) {
 
@@ -778,55 +852,64 @@ async function checkCompany() {
             "Ошибка: проверьте правильность ИНН.";
 
         return;
-
     }
-
-    checkResult.textContent =
-        "ИНН прошел проверку контрольных цифр. " +
-        "Выполняется поиск в базе ФНС…";
-
-
-    // Выборка содержит только юридических лиц
 
     if (inn.length !== 10) {
 
         checkResult.textContent =
-            "ИНН прошел проверку контрольных цифр.";
+            "Контрольные цифры ИНН верны.";
 
         checkRender(
             inn,
             null,
             null,
-            null,
             "не проверено",
-            "Эта выборка содержит только юридические лица."
+            "Текущая база содержит только юридические лица.",
+            (performance.now() - started) / 1000
         );
 
         return;
-
     }
 
+    button.disabled = true;
 
-    // Загружаем базу и ищем организацию
-
-    let db;
-    let record;
-    let totals;
+    checkResult.textContent =
+        "Выполняется поиск в базе ФНС…";
 
     try {
 
-        db = await checkLoadDebts();
+        const data = await findFNSCompany(inn);
 
-        record = Object.prototype.hasOwnProperty.call(
-            db.records,
-            inn
-        )
-            ? db.records[inn]
+        const totals = data.record
+            ? checkDebtTotals(data.record)
             : null;
 
-        totals = record
-            ? checkDebtTotals(record)
-            : null;
+        if (run !== checkRun) {
+            return;
+        }
+
+        const elapsed =
+            (performance.now() - started) / 1000;
+
+        checkResult.textContent =
+            "Автоматический поиск завершен.";
+
+        checkRender(
+            inn,
+            data,
+            totals,
+
+            data.record
+                ? "проверено частично"
+                : "запись не найдена",
+
+            data.record
+                ? "Организация найдена в выгрузке ФНС."
+                : "Запись в выгрузке задолженности отсутствует. " +
+                  "Отсутствие задолженности не подтверждено.",
+
+            elapsed
+        );
 
     } catch (error) {
 
@@ -835,83 +918,49 @@ async function checkCompany() {
         }
 
         checkResult.textContent =
-            "ИНН верен, но база недоступна " +
-            "или содержит ошибку.";
+            "Ошибка получения сведений ФНС.";
 
         checkRender(
             inn,
             null,
             null,
-            null,
-            "ошибка источника",
-            "Не удалось получить данные: " +
-            error.message
+            "источник недоступен",
+            "Не удалось получить данные: " + error.message,
+            (performance.now() - started) / 1000
         );
 
-        return;
+    } finally {
 
+        if (run === checkRun) {
+            button.disabled = false;
+        }
     }
-
-
-    // Не показываем устаревшие результаты,
-    // если пользователь изменил ИНН
-
-    if (run !== checkRun) {
-        return;
-    }
-
-    checkResult.textContent =
-        "ИНН прошел проверку контрольных цифр.";
-
-
-    // Выводим результат проверки
-
-    checkRender(
-        inn,
-        db,
-        record,
-        totals,
-
-        record
-            ? "проверено частично"
-            : "нет сведений в выборке",
-
-        record
-            ? "Организация найдена в загруженной выборке ФНС."
-            : "ИНН не найден в загруженной выборке. " +
-              "Задолженность не установлена и не опровергнута."
-    );
-
 }
 
 
-// 11. СБРОС ПРИ ИЗМЕНЕНИИ ИНН
+// 12. СБРОС ПРИ ИЗМЕНЕНИИ ИНН
 
-checkInput.addEventListener(
-    "input",
-    function () {
+checkInput.addEventListener("input", function () {
 
-        ++checkRun;
+    ++checkRun;
 
-        checkPanel.replaceChildren();
+    checkPanel.replaceChildren();
+    checkPanel.hidden = true;
 
-        checkPanel.hidden = true;
+    checkResult.textContent = "";
 
-        checkResult.textContent = "";
-
-    }
-);
+    document.getElementById("checkButton").disabled = false;
+});
 
 
-// 12. ОБНОВЛЕНИЕ СТАТУСА ИСТОЧНИКОВ
+// 13. СТАТУС ИСТОЧНИКОВ
 
 for (
     const details of
     document.querySelectorAll("#sources details")
 ) {
 
-    const summary =
-        details.querySelector("summary");
+    const summary = details.querySelector("summary");
 
     if (
         summary &&
@@ -924,20 +973,16 @@ for (
             if (p.textContent.includes("Статус:")) {
 
                 p.textContent =
-                    "Статус: модуль налоговой задолженности " +
-                    "подключен. Наличие файла проверяется " +
-                    "при поиске. Охват частичный.";
-
+                    "Статус: поиск по полной выгрузке " +
+                    "налоговой задолженности подключен. " +
+                    "Доступность проверяется при запросе.";
             }
-
         }
-
     }
-
 }
 
 
-// 13. ОБНОВЛЕНИЕ ВЕРСИИ ПРИЛОЖЕНИЯ
+// 14. ОБНОВЛЕНИЕ ВЕРСИИ
 
 for (
     const p of
@@ -948,10 +993,9 @@ for (
         /Версия(?: приложения)?:/.test(p.textContent)
     ) {
 
-        p.textContent = "Версия приложения: 0.3";
-
+        p.textContent =
+            "Версия приложения: " + APP_VERSION;
     }
-
 }
 
 // КОНЕЦ МОДУЛЯ
