@@ -1,0 +1,142 @@
+name: FNS Staff Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fns-staff-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: fns-staff-2026-11-25
+    steps:
+      - name: Download, check and build staff database
+        run: |
+          python3 <<'PYTHON'
+          import json, re, time, urllib.request, zipfile
+          import xml.etree.ElementTree as ET
+          from collections import Counter
+          from pathlib import Path
+          from datetime import datetime
+
+          URL = 'https://file.nalog.ru/opendata/7707329152-sshr2019/data-20261125-structure-20200408.zip'
+          TARGETS = ('7716586011', '9723245520')
+          YEAR = 2025
+
+          def download(path):
+              req = urllib.request.Request(URL, headers={'User-Agent':'Edformula-Prototype/0.8'})
+              size = 0
+              with urllib.request.urlopen(req, timeout=60) as response, path.open('wb') as out:
+                  print('HTTP:', response.status, flush=True)
+                  while chunk := response.read(1024**2):
+                      size += len(chunk)
+                      if size > 300 * 1024**2:
+                          raise RuntimeError('ZIP exceeds download limit')
+                      out.write(chunk)
+              print('ZIP MiB:', round(size/1024**2, 2), flush=True)
+
+          def build(path, output, minimum=100000):
+              shards = [{} for _ in range(1000)]
+              dates, doc_dates = Counter(), Counter()
+              documents = duplicates = 0
+              local = lambda tag: tag.rsplit('}', 1)[-1]
+              with zipfile.ZipFile(path) as archive:
+                  files = [f for f in archive.infolist() if not f.is_dir() and f.filename.lower().endswith('.xml')]
+                  expanded = sum(f.file_size for f in files)
+                  print('XML files:', len(files), 'Unpacked MiB:', round(expanded/1024**2, 2), flush=True)
+                  if not files or expanded > 3*1024**3:
+                      raise RuntimeError('Invalid XML archive size')
+                  for index, member in enumerate(files, 1):
+                      with archive.open(member) as stream:
+                          events = ET.iterparse(stream, events=('start','end'))
+                          _, root = next(events)
+                          expected = root.get('КолДок')
+                          count = 0
+                          for event, doc in events:
+                              if event != 'end' or local(doc.tag) != 'Документ':
+                                  continue
+                              inn = [n.get('ИННЮЛ') for n in doc if local(n.tag)=='СведНП']
+                              staff = [n.get('КолРаб') for n in doc if local(n.tag)=='СведССЧР']
+                              if documents == 0:
+                                  print('First document structure:', [(local(n.tag), list(n.attrib)) for n in doc.iter()], flush=True)
+                              if len(inn)!=1 or not re.fullmatch(r'[0-9]{10}', inn[0] or '') or len(staff)!=1 or not re.fullmatch(r'[0-9]+',staff[0] or ''):
+                                  raise RuntimeError('Unexpected document structure: '+member.filename)
+                              asof = doc.get('ДатаСост')
+                              doc_date = doc.get('ДатаДок')
+                              for date in (asof, doc_date):
+                                  datetime.strptime(date or '', '%d.%m.%Y')
+                              if asof != '31.12.2025':
+                                  raise RuntimeError('Unexpected reference date: '+str(asof))
+                              if doc_date != '25.11.2026':
+                                  raise RuntimeError('Unexpected document date: '+str(doc_date))
+                              key, value = inn[0], int(staff[0])
+                              bucket = shards[int(key[-3:])]
+                              if key in bucket:
+                                  if bucket[key] != value:
+                                      raise RuntimeError('Conflicting duplicate INN: '+key)
+                                  duplicates += 1
+                              bucket[key] = value
+                              dates[asof] += 1
+                              doc_dates[doc_date] += 1
+                              documents += 1
+                              count += 1
+                              root.remove(doc)
+                      if expected is not None and int(expected)!=count:
+                          raise RuntimeError('Document count mismatch: '+member.filename)
+                      if index%100==0:
+                          print('Processed:',index,'/',len(files),'documents:',documents,flush=True)
+              unique = sum(map(len, shards))
+              if unique < minimum or documents != unique + duplicates:
+                  raise RuntimeError('Database completeness check failed')
+              output.mkdir(exist_ok=False)
+              for i, records in enumerate(shards):
+                  shard = f'{i:03d}'
+                  payload = {'version':1,'year':YEAR,'shard':shard,'count':len(records),'records':records}
+                  (output/(shard+'.json')).write_text(json.dumps(payload,separators=(',',':')),encoding='utf-8')
+              manifest = {'version':1,'dataset':'7707329152-sshr2019','year':YEAR,'asOf':'31.12.2025','releaseDate':'25.11.2026','sourceUrl':URL,'shards':1000,'organizations':unique,'documents':documents,'duplicates':duplicates,'documentDates':dict(doc_dates)}
+              (output/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False),encoding='utf-8')
+              size = sum(f.stat().st_size for f in output.iterdir())
+              if size > 150*1024**2:
+                  raise RuntimeError('Staff database exceeds site budget')
+              print('Documents:',documents,'Organizations:',unique,'Duplicates:',duplicates)
+              print('Reference dates:',dict(dates),'Document dates:',dict(doc_dates))
+              print('JSON MiB:',round(size/1024**2,2))
+              for inn in TARGETS:
+                  print('CONTROL:',inn,shards[int(inn[-3:])].get(inn,'NOT FOUND'))
+              print('FNS STAFF BUILD COMPLETE')
+              return manifest
+
+          if __name__ == '__main__':
+              started=time.monotonic()
+              download(Path('staff.zip'))
+              manifest = build(Path('staff.zip'),Path('staff_database'))
+              if manifest['documents'] != 1922430:
+                  raise RuntimeError('Unexpected number of documents for this snapshot')
+              for inn, expected in [('7716586011', 38), ('9723245520', None)]:
+                  shard = Path('staff_database') / (inn[-3:] + '.json')
+                  actual = json.loads(shard.read_text(encoding='utf-8'))['records'].get(inn)
+                  if actual != expected:
+                      raise RuntimeError('Control check failed: ' + inn)
+              print('Snapshot and both control companies verified')
+              print('Elapsed seconds:',round(time.monotonic()-started,2))
+          PYTHON
+
+      - name: Store verified database
+        run: |
+          tar -czf staff-database.tar.gz -C staff_database .
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; not overwriting it."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" staff-database.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "FNS Staff 25.11.2026" \
+            --notes "Public FNS staff data for 2025. Edformula prototype." --latest=false
