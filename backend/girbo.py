@@ -1,3 +1,99 @@
+"""Read public GIR BO data for a single legal entity. No PDF dependency."""
+import argparse
+import json
+import math
+import re
+from datetime import datetime, timezone
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+
+BASE = 'https://bo.nalog.gov.ru'
+BALANCE = ('1110', '1150', '1170', '1200', '1230', '1240', '1250',
+           '1300', '1400', '1430', '1500', '1520', '1540', '1600', '1700')
+RESULT = ('2110', '2120', '2210', '2220', '2200', '2400')
+
+
+class GirboError(Exception):
+    pass
+
+
+def clean(value):
+    return re.sub(r'<[^>]+>', '', str(value if value is not None else '')).strip()
+
+
+def obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def num(value):
+    if type(value) in (int, float) and math.isfinite(value):
+        return value
+    return None
+
+
+def get_json(path, params=None):
+    url = BASE + path + ('?' + urlencode(params) if params else '')
+    req = Request(url, headers={'User-Agent': 'Edformula-Prototype/0.7',
+                                'Accept': 'application/json', 'Referer': BASE + '/search'})
+    try:
+        with urlopen(req, timeout=20) as response:
+            data = response.read(10_000_001)
+            if len(data) > 10_000_000:
+                raise GirboError('Слишком большой ответ ГИР БО')
+            return json.loads(data)
+    except HTTPError as exc:
+        raise GirboError(f'ГИР БО: HTTP {exc.code}') from exc
+    except (URLError, TimeoutError, ValueError, OSError) as exc:
+        raise GirboError('ГИР БО недоступен или вернул неверный JSON') from exc
+
+
+def rows(form, prefix, codes):
+    return {code: num(obj(form).get(prefix + code)) for code in codes}
+
+
+def indicator(value, status, note=''):
+    return {'value': value, 'status': status, 'note': note}
+
+
+def metrics(report):
+    b, f = report['balance'], report['financialResult']
+    assets, equity = b['1600'], b['1300']
+    a = equity / assets if equity is not None and assets is not None and assets > 0 else None
+    autonomy = indicator(None, 'unknown', 'Недостаточно данных') if a is None else indicator(
+        round(a, 6), 'green' if a >= .5 else 'yellow' if a >= .3 else 'red')
+    profitability = indicator(None, 'unknown', 'Нет достаточных данных о прибыли от продаж и расходах')
+    if report['formType'] == 'full':
+        revenue, profit = f['2110'], f['2200']
+        expenses = [f[k] for k in ('2120', '2210', '2220')]
+        if revenue is not None and profit is not None and expenses[0] is not None:
+            known = sum(abs(v) for v in expenses if v is not None)
+            # Missing optional expenses are not silently assumed to be zero.
+            # Allow the result only if the disclosed sales-profit equation reconciles.
+            if known > 0 and abs(revenue - profit - known) < 0.000001:
+                p = profit / known * 100
+                note = ('Незаполненные расходы; сумма согласуется с выручкой и прибылью от продаж'
+                        if any(v is None for v in expenses) else 'Полная себестоимость')
+                profitability = indicator(round(p, 6), 'green' if p >= 10 else 'yellow' if p >= 0 else 'red', note)
+    elif report['formType'] == 'simplified':
+        profitability['note'] = 'Упрощенная форма: прибыль от продаж отдельно не подтверждена'
+    return {'autonomy': autonomy, 'profitability': profitability,
+            'wear': indicator(None, 'unknown', 'Запросить первоначальную стоимость и накопленную амортизацию ОС')}
+
+
+def parse_reports(raw, inn):
+    if not isinstance(raw, list):
+        raise GirboError('Неизвестный формат списка отчетов')
+    years = {}
+    warnings = []
+    for report in raw:
+        if not isinstance(report, dict):
+            raise GirboError('Неизвестный формат записи отчета')
+        year = clean(report.get('period'))
+        if not re.fullmatch(r'20\d{2}', year):
+            continue
+        if clean(obj(report.get('organizationInfo')).get('inn')) != inn:
+            warnings.append(f'{year}: ИНН отчета не подтвержден')
             continue
         corrections = report.get('typeCorrections')
         if not isinstance(corrections, list):
