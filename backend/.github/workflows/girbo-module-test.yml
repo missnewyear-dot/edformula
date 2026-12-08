@@ -1,0 +1,22 @@
+
+name: GIR BO Module Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test financial module
+        run: |
+          python3 -m py_compile backend/girbo.py
+          python3 backend/girbo.py 7716586011 1077760000735
+          python3 backend/girbo.py 9723245520 1247700813205
