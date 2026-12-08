@@ -1,0 +1,289 @@
+
+name: GIR BO Details Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-details:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Install PDF parser
+        run: python3 -m pip install pdfplumber
+
+      - name: Check accounting details
+        run: |
+          python3 <<'PYTHON'
+          import json
+          import re
+          import io
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+          import pdfplumber
+
+          BASE = "https://bo.nalog.gov.ru"
+
+          def get(path, params=None, limit=10000000):
+              url = BASE + path
+
+              if params:
+                  url += "?" + urllib.parse.urlencode(params)
+
+              print("\nURL:", url)
+
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "User-Agent": "Edformula-Prototype/0.7",
+                      "Accept": "*/*",
+                      "Referer": BASE + "/search"
+                  }
+              )
+
+              with urllib.request.urlopen(
+                  request,
+                  timeout=30
+              ) as response:
+                  data = response.read(limit + 1)
+
+                  print("HTTP:", response.status)
+                  print("Content-Type:", response.headers.get("Content-Type"))
+                  print("Bytes:", len(data))
+
+                  if len(data) > limit:
+                      raise RuntimeError("Response too large")
+
+                  return data
+
+          def clean(value):
+              return re.sub(
+                  r"<[^>]+>",
+                  "",
+                  str(value or "")
+              ).strip()
+
+          print("=" * 60)
+          print("TEST 1: MINERATORG SEARCH")
+          print("=" * 60)
+
+          data = json.loads(get(
+              "/advanced-search/organizations/search",
+              {
+                  "query": "9723245520",
+                  "page": 0,
+                  "size": 20
+              }
+          ))
+
+          print("Response keys:", list(data))
+          print("Total elements:", data.get("totalElements"))
+          print("Total pages:", data.get("totalPages"))
+
+          rows = data.get("content")
+
+          if not isinstance(rows, list):
+              raise RuntimeError("Unexpected search format")
+
+          print("Rows:", len(rows))
+
+          matches = []
+
+          for row in rows:
+              if not isinstance(row, dict):
+                  continue
+
+              print("Row keys:", list(row))
+
+              result = {
+                  key: clean(row.get(key))
+                  for key in [
+                      "id",
+                      "inn",
+                      "ogrn",
+                      "shortName",
+                      "fullName"
+                  ]
+              }
+
+              print(json.dumps(
+                  result,
+                  ensure_ascii=False
+              ))
+
+              if (
+                  result["inn"] == "9723245520"
+                  and result["ogrn"] == "1247700813205"
+              ):
+                  matches.append(row)
+
+          print("Exact matches:", len(matches))
+
+          if len(matches) == 1:
+              print("Organization ID:", matches[0].get("id"))
+          elif not rows:
+              print("Search returned no organizations")
+          else:
+              print("Identity requires verification")
+
+          print("\n" + "=" * 60)
+          print("TEST 2: AGAT SOFT REPORT METADATA")
+          print("=" * 60)
+
+          reports = json.loads(get(
+              "/nbo/organizations/5598376/bfo/"
+          ))
+
+          target = None
+
+          for report in reports:
+              if not isinstance(report, dict):
+                  continue
+
+              year = str(report.get("period", ""))
+
+              if year not in ("2023", "2024", "2025"):
+                  continue
+
+              info = report.get("organizationInfo") or {}
+
+              if clean(info.get("inn")) != "7716586011":
+                  print("Identity not confirmed:", year)
+                  continue
+
+              for item in report.get("typeCorrections") or []:
+
+                  if str(item.get("type")) != "12":
+                      continue
+
+                  correction = item.get("correction")
+
+                  if not isinstance(correction, dict):
+                      continue
+
+                  print("\nYEAR:", year)
+
+                  for key in [
+                      "id",
+                      "knd",
+                      "format",
+                      "periodType",
+                      "correctionVersion",
+                      "datePresent"
+                  ]:
+                      print(key, correction.get(key))
+
+                  nested = correction.get(
+                      "bfoOrganizationInfo"
+                  ) or {}
+
+                  if isinstance(nested, dict):
+                      print("Organization metadata keys:", list(nested))
+
+                      for key, value in nested.items():
+                          if any(
+                              marker in key.lower()
+                              for marker in [
+                                  "okei",
+                                  "unit",
+                                  "measure"
+                              ]
+                          ):
+                              print(key, value)
+
+                  for name in [
+                      "balance",
+                      "financialResult"
+                  ]:
+                      form = correction.get(name) or {}
+
+                      print(
+                          name,
+                          "OKUD:",
+                          form.get("okud")
+                      )
+
+                  if (
+                      year == "2025"
+                      and correction.get("id") == 56735593
+                  ):
+                      target = correction
+
+          print("\n" + "=" * 60)
+          print("TEST 3: ORIGINAL PDF")
+          print("=" * 60)
+
+          if target is None:
+              raise RuntimeError(
+                  "Reference report was not found"
+              )
+
+          pdf_data = get(
+              "/download/bfo/pdf/5598376",
+              {
+                  "period": "2025",
+                  "detailId": 56735593
+              },
+              limit=20000000
+          )
+
+          if not pdf_data.startswith(b"%PDF-"):
+              raise RuntimeError(
+                  "Response is not a PDF document"
+              )
+
+          codes = re.compile(
+              r"\b(1110|1150|1230|1250|1300|1520|1600|"
+              r"2110|2120|2200|2210|2220|2400)\b"
+          )
+
+          units_found = False
+
+          with pdfplumber.open(io.BytesIO(pdf_data)) as pdf:
+
+              print("PDF pages:", len(pdf.pages))
+
+              for number, page in enumerate(
+                  pdf.pages[:15],
+                  start=1
+              ):
+                  content = page.extract_text() or ""
+
+                  print("\nPAGE:", number)
+
+                  if not content:
+                      print("No extractable text")
+                      continue
+
+                  for line in content.splitlines():
+
+                      lower = line.lower()
+
+                      if any(
+                          value in lower
+                          for value in [
+                              "единица измерения",
+                              "тыс.",
+                              "океи",
+                              "384",
+                              "385"
+                          ]
+                      ):
+                          print("UNIT:", line)
+                          units_found = True
+
+                      elif codes.search(line):
+                          print("ROW:", line)
+
+          print("\n" + "=" * 60)
+          print("DIAGNOSTICS COMPLETE")
+          print("Unit clues found:", units_found)
+          print("Manual comparison is required")
+          print("=" * 60)
+
+          PYTHON
