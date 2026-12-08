@@ -1,0 +1,256 @@
+
+name: FNS Staff Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-staff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Test FNS staff database
+        run: |
+          python3 <<'PYTHON'
+          import urllib.request
+          import zipfile
+          import xml.etree.ElementTree as ET
+          import time
+          import json
+
+          from collections import Counter
+          from pathlib import Path
+
+          URL = (
+              "https://file.nalog.ru/opendata/"
+              "7707329152-sshr2019/"
+              "data-20261125-structure-20200408.zip"
+          )
+
+          TARGETS = {
+              "7716586011": "АГАТ СОФТ",
+              "9723245520": "МИНЕРАТОРГ"
+          }
+
+          MAX_DOWNLOAD = 300 * 1024**2
+          MAX_UNPACKED = 3 * 1024**3
+
+          started = time.monotonic()
+          archive = Path("staff.zip")
+
+          print("=" * 60)
+          print("FNS STAFF DATABASE TEST")
+          print("=" * 60)
+          print("URL:", URL)
+
+          request = urllib.request.Request(
+              URL,
+              headers={
+                  "User-Agent": "Edformula-Prototype/0.8"
+              }
+          )
+
+          size = 0
+
+          with urllib.request.urlopen(
+              request,
+              timeout=60
+          ) as response:
+
+              print("HTTP:", response.status)
+              print(
+                  "Content-Type:",
+                  response.headers.get("Content-Type")
+              )
+
+              with archive.open("wb") as file:
+
+                  while True:
+
+                      chunk = response.read(1024**2)
+
+                      if not chunk:
+                          break
+
+                      size += len(chunk)
+
+                      if size > MAX_DOWNLOAD:
+                          raise RuntimeError(
+                              "Download limit exceeded"
+                          )
+
+                      file.write(chunk)
+
+          print(
+              "ZIP size:",
+              round(size / 1024**2, 2),
+              "MiB"
+          )
+
+          if not zipfile.is_zipfile(archive):
+              raise RuntimeError("Not a ZIP archive")
+
+          def tag_name(tag):
+              return tag.rsplit("}", 1)[-1]
+
+          documents = 0
+          sample_printed = False
+          found = {inn: [] for inn in TARGETS}
+          dates = Counter()
+
+          with zipfile.ZipFile(archive) as z:
+
+              members = [
+                  item for item in z.infolist()
+                  if not item.is_dir()
+                  and item.filename.lower().endswith(".xml")
+              ]
+
+              unpacked = sum(
+                  item.file_size for item in members
+              )
+
+              print("XML files:", len(members))
+
+              print(
+                  "Unpacked XML:",
+                  round(unpacked / 1024**2, 2),
+                  "MiB"
+              )
+
+              if not members:
+                  raise RuntimeError("No XML files")
+
+              if unpacked > MAX_UNPACKED:
+                  raise RuntimeError(
+                      "Unpacked size limit exceeded"
+                  )
+
+              for index, member in enumerate(
+                  members, start=1
+              ):
+
+                  with z.open(member) as xml:
+
+                      events = ET.iterparse(
+                          xml,
+                          events=("start", "end")
+                      )
+
+                      _, root = next(events)
+
+                      for event, element in events:
+
+                          if event != "end":
+                              continue
+
+                          if tag_name(element.tag) != "Документ":
+                              continue
+
+                          documents += 1
+
+                          if documents == 1:
+
+                              print("\nXML ROOT:")
+                              print(tag_name(root.tag))
+                              print(root.attrib)
+
+                          date = element.attrib.get(
+                              "ДатаДок",
+                              "UNKNOWN"
+                          )
+
+                          dates[date] += 1
+
+                          if not sample_printed:
+
+                              print("\nDOCUMENT STRUCTURE:")
+
+                              for node in element.iter():
+
+                                  print(
+                                      tag_name(node.tag),
+                                      list(node.attrib)
+                                  )
+
+                              sample_printed = True
+
+                          inn_values = {
+                              node.attrib.get("ИННЮЛ")
+                              for node in element.iter()
+                          }
+
+                          for inn in TARGETS:
+
+                              if inn not in inn_values:
+                                  continue
+
+                              record = {
+                                  "file": member.filename,
+                                  "document": element.attrib,
+                                  "elements": [
+                                      {
+                                          "tag": tag_name(node.tag),
+                                          "attributes": dict(node.attrib)
+                                      }
+                                      for node in element.iter()
+                                  ]
+                              }
+
+                              found[inn].append(record)
+
+                          element.clear()
+                          root.clear()
+
+                  if index % 100 == 0:
+
+                      print(
+                          "Processed XML:",
+                          index,
+                          "/",
+                          len(members),
+                          "| records:",
+                          documents
+                      )
+
+          print("\n" + "=" * 60)
+          print("DATABASE RESULTS")
+          print("=" * 60)
+
+          print("Total documents:", documents)
+          print("Document dates:", dict(dates))
+
+          for inn, name in TARGETS.items():
+
+              print("\nCOMPANY:", name)
+              print("INN:", inn)
+              print("Matches:", len(found[inn]))
+
+              for record in found[inn][:10]:
+
+                  print(json.dumps(
+                      record,
+                      ensure_ascii=False,
+                      indent=2
+                  ))
+
+              if not found[inn]:
+                  print("Record not found")
+
+          print(
+              "\nElapsed seconds:",
+              round(time.monotonic() - started, 2)
+          )
+
+          if documents == 0:
+              raise RuntimeError("No records parsed")
+
+          print("=" * 60)
+          print("FNS STAFF DIAGNOSTICS COMPLETE")
+          print("=" * 60)
+
+          PYTHON
