@@ -1,0 +1,331 @@
+
+name: GIR BO Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-girbo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Test accounting data
+        run: |
+          python3 <<'PYTHON'
+          import json
+          import re
+          import time
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+
+          BASE = "https://bo.nalog.gov.ru"
+
+          COMPANIES = {
+              "7716586011": "1077760000735",
+              "9723245520": "1247700813205"
+          }
+
+          FIELDS = {
+              "balance": {
+                  "1110": "Нематериальные активы",
+                  "1150": "Основные средства",
+                  "1230": "Дебиторская задолженность",
+                  "1240": "Финансовые вложения",
+                  "1250": "Денежные средства",
+                  "1300": "Капитал и резервы",
+                  "1430": "Оценочные обязательства",
+                  "1520": "Кредиторская задолженность",
+                  "1540": "Оценочные обязательства",
+                  "1600": "Активы"
+              },
+              "financialResult": {
+                  "2110": "Выручка",
+                  "2120": "Себестоимость",
+                  "2210": "Коммерческие расходы",
+                  "2220": "Управленческие расходы",
+                  "2200": "Прибыль от продаж",
+                  "2400": "Чистая прибыль"
+              }
+          }
+
+          def get_json(path, params=None):
+              url = BASE + path
+
+              if params:
+                  url += "?" + urllib.parse.urlencode(params)
+
+              print("Запрос:", url)
+
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "User-Agent": "Edformula-Prototype/0.7",
+                      "Accept": "application/json",
+                      "Referer": BASE + "/search"
+                  }
+              )
+
+              with urllib.request.urlopen(
+                  request,
+                  timeout=30
+              ) as response:
+
+                  print("HTTP:", response.status)
+                  content = response.read(10000001)
+
+                  if len(content) > 10000000:
+                      raise RuntimeError("Ответ слишком большой")
+
+                  print("Размер ответа:", len(content))
+
+                  return json.loads(content)
+
+          def clean(value):
+              return re.sub(
+                  r"<[^>]+>",
+                  "",
+                  str(value or "")
+              ).strip()
+
+          def inspect_company(inn, expected_ogrn):
+
+              started = time.monotonic()
+
+              print("\n" + "=" * 60)
+              print("ПРОВЕРКА ГИР БО")
+              print("ИНН:", inn)
+              print("=" * 60)
+
+              search = get_json(
+                  "/advanced-search/organizations/search",
+                  {
+                      "query": inn,
+                      "page": 0,
+                      "size": 20
+                  }
+              )
+
+              if not isinstance(search, dict):
+                  raise RuntimeError(
+                      "Неожиданная структура поиска"
+                  )
+
+              rows = search.get("content")
+
+              if not isinstance(rows, list):
+                  print("Поля ответа:", list(search))
+                  raise RuntimeError(
+                      "Не найден массив организаций"
+                  )
+
+              matches = [
+                  row for row in rows
+                  if isinstance(row, dict)
+                  and clean(row.get("inn")) == inn
+                  and clean(row.get("ogrn")) == expected_ogrn
+              ]
+
+              if len(matches) != 1:
+                  raise RuntimeError(
+                      "Организация не определена однозначно"
+                  )
+
+              company = matches[0]
+              organization_id = company.get("id")
+
+              if type(organization_id) is not int:
+                  raise RuntimeError(
+                      "Не получен ID организации"
+                  )
+
+              print("Организация:", company.get("shortName"))
+              print("ОГРН:", expected_ogrn)
+              print("ID ГИР БО:", organization_id)
+
+              reports = get_json(
+                  "/nbo/organizations/"
+                  + str(organization_id)
+                  + "/bfo/"
+              )
+
+              if not isinstance(reports, list):
+                  raise RuntimeError(
+                      "Неожиданная структура отчетности"
+                  )
+
+              print("Записей отчетности:", len(reports))
+
+              reports = sorted(
+                  [
+                      report for report in reports
+                      if isinstance(report, dict)
+                  ],
+                  key=lambda report: str(
+                      report.get("period", "")
+                  ),
+                  reverse=True
+              )
+
+              processed = 0
+
+              for report in reports[:3]:
+
+                  year = str(report.get("period", ""))
+
+                  print("\nОТЧЕТНЫЙ ПЕРИОД:", year)
+
+                  info = report.get("organizationInfo") or {}
+
+                  if not isinstance(info, dict):
+                      continue
+
+                  if clean(info.get("inn")) != inn:
+                      print("ИНН отчетности не подтвержден")
+                      continue
+
+                  corrections = report.get("typeCorrections") or []
+
+                  annual = [
+                      item["correction"]
+                      for item in corrections
+                      if isinstance(item, dict)
+                      and str(item.get("type")) == "12"
+                      and isinstance(item.get("correction"), dict)
+                  ]
+
+                  if len(annual) != 1:
+                      print("Годовой отчет неоднозначен или отсутствует")
+                      continue
+
+                  correction = annual[0]
+
+                  print("ID отчета:", correction.get("id"))
+                  print("Дата представления:", correction.get("datePresent"))
+                  print("Корректировка:", correction.get("correctionVersion"))
+                  print("Доступные формы:", list(correction))
+
+                  found = 0
+
+                  for form_name, fields in FIELDS.items():
+
+                      form = correction.get(form_name)
+
+                      print("\nФОРМА:", form_name)
+
+                      if not isinstance(form, dict):
+                          print("Форма недоступна")
+                          continue
+
+                      print("Поля формы:", list(form))
+
+                      for code, title in fields.items():
+
+                          current = form.get("current" + code)
+                          previous = form.get("previous" + code)
+
+                          if current is not None:
+                              found += 1
+
+                          print(
+                              code,
+                              title,
+                              "| текущий:", current,
+                              "| предыдущий:", previous
+                          )
+
+                  print("\nЕДИНИЦЫ ИЗМЕРЕНИЯ:")
+
+                  for name, obj in [
+                      ("organizationInfo", info),
+                      ("correction", correction),
+                      ("balance", correction.get("balance")),
+                      ("financialResult", correction.get("financialResult"))
+                  ]:
+                      if isinstance(obj, dict):
+                          units = {
+                              key: value
+                              for key, value in obj.items()
+                              if any(
+                                  marker in key.lower()
+                                  for marker in [
+                                      "okei",
+                                      "unit",
+                                      "measure"
+                                  ]
+                              )
+                          }
+
+                          print(name, units)
+
+                  detail_id = correction.get("id")
+
+                  if (
+                      type(detail_id) is int
+                      and re.fullmatch(r"\d{4}", year)
+                  ):
+                      print(
+                          "PDF:",
+                          BASE + "/download/bfo/pdf/"
+                          + str(organization_id)
+                          + "?"
+                          + urllib.parse.urlencode({
+                              "period": year,
+                              "detailId": detail_id
+                          })
+                      )
+
+                  if found:
+                      processed += 1
+
+              print("\nПериодов обработано:", processed)
+
+              print(
+                  "Время:",
+                  round(time.monotonic() - started, 2),
+                  "сек."
+              )
+
+              if not processed:
+                  raise RuntimeError(
+                      "Финансовые показатели не получены"
+                  )
+
+              return processed
+
+          successful = 0
+
+          for inn, ogrn in COMPANIES.items():
+
+              try:
+                  inspect_company(inn, ogrn)
+                  successful += 1
+
+              except urllib.error.HTTPError as error:
+                  print("HTTP ERROR:", error.code)
+
+                  if error.code in (403, 429):
+                      print("Доступ ограничен. Запросы остановлены.")
+                      break
+
+              except Exception as error:
+                  print("ОШИБКА:", type(error).__name__, str(error))
+
+              time.sleep(2)
+
+          print("\n" + "=" * 60)
+          print("ИТОГ ДИАГНОСТИКИ")
+          print("Успешных проверок:", successful, "из", len(COMPANIES))
+          print("=" * 60)
+
+          if successful != len(COMPANIES):
+              raise SystemExit(1)
+
+          print("ГИР БО: ТЕСТ ПРОЙДЕН")
+          print("Суммы и единицы измерения требуют сверки")
+
+          PYTHON
