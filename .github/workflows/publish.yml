@@ -1,9 +1,7 @@
-
 name: Publish Edformula
 
 on:
   workflow_dispatch:
-
   push:
     branches: [main]
     paths:
@@ -39,7 +37,6 @@ jobs:
       RELEASE_TAG: fns-debts-2026-11-01
 
     steps:
-
       - name: Checkout application
         uses: actions/checkout@v6
         with:
@@ -49,177 +46,87 @@ jobs:
       - name: Prepare application
         run: |
           mkdir -p site/fns_database
-
           shopt -s nullglob
-
           files=( *.html *.js *.css *.json )
-
           cp "${files[@]}" site/
-
           for folder in data assets; do
             if [ -d "$folder" ]; then
               cp -r "$folder" site/
             fi
           done
-
           touch site/.nojekyll
 
       - name: Restore FNS database
         id: restore
         run: |
-          if gh release view "$RELEASE_TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            >/dev/null 2>&1; then
-
-            echo "Загрузка базы из постоянного хранилища"
-
-            gh release download "$RELEASE_TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --pattern "fns-database.tar.gz" \
-              --dir .
-
-            tar -xzf fns-database.tar.gz \
-              -C site/fns_database
-
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "fns-database.tar.gz" --dir .
+            tar -xzf fns-database.tar.gz -C site/fns_database
             echo "backup=false" >> "$GITHUB_OUTPUT"
-
           else
-
-            echo "Первичное сохранение базы"
-
-            RUN_ID=$(gh api \
-              "repos/$GITHUB_REPOSITORY/actions/workflows/fns-update.yml/runs?branch=main&status=success&per_page=1" \
-              --jq '.workflow_runs[0].id // empty')
-
+            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/fns-update.yml/runs?branch=main&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
             if [ -z "$RUN_ID" ]; then
               echo "Сборка базы не найдена"
               exit 1
             fi
-
-            gh run download "$RUN_ID" \
-              --repo "$GITHUB_REPOSITORY" \
-              --name fns-database \
-              --dir site/fns_database
-
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name fns-database --dir site/fns_database
             echo "backup=true" >> "$GITHUB_OUTPUT"
-
           fi
 
-      - name: Validate database
+      - name: Restore FNS staff database
+        run: |
+          mkdir -p site/staff_database
+          gh release download fns-staff-2026-11-25 --repo "$GITHUB_REPOSITORY" --pattern staff-database.tar.gz --dir .
+          tar -xzf staff-database.tar.gz -C site/staff_database
+
+      - name: Validate databases
         run: |
           python3 <<'PYTHON'
-          import json
+          import json, re
           from pathlib import Path
-
-          site = Path("site")
-          database = site / "fns_database"
-
-          manifest = json.loads(
-              (database / "manifest.json").read_text(
-                  encoding="utf-8"
-              )
-          )
-
-          if manifest["version"] != 1:
-              raise RuntimeError("Неверная версия базы")
-
-          if manifest["dataset"] != "7707329152-debtam":
-              raise RuntimeError("Неверный источник")
-
-          if manifest["scope"] != "archive":
-              raise RuntimeError("Неверный охват базы")
-
-          if manifest["unit"] != "kopecks":
-              raise RuntimeError("Неверная единица измерения")
-
-          if manifest["asOf"] != "01.11.2026":
-              raise RuntimeError("Не совпадает дата сведений")
-
-          if manifest["shards"] != 1000:
-              raise RuntimeError("Неверное количество частей")
-
-          total_records = 0
-
+          site = Path('site')
+          database = site / 'fns_database'
+          def read(path):
+              return json.loads(path.read_text(encoding='utf-8'))
+          def require(condition, message):
+              if not condition:
+                  raise RuntimeError(message)
+          m = read(database/'manifest.json')
+          require(m['version']==1 and m['dataset']=='7707329152-debtam' and m['scope']=='archive' and m['unit']=='kopecks' and m['asOf']=='01.11.2026' and m['shards']==1000, 'Неверный манифест налоговой базы')
+          total=0
           for number in range(1000):
-
-              shard = str(number).zfill(3)
-
-              path = database / (shard + ".json")
-
-              data = json.loads(
-                  path.read_text(encoding="utf-8")
-              )
-
-              if data["shard"] != shard:
-                  raise RuntimeError("Ошибка индекса")
-
-              if data["asOf"] != manifest["asOf"]:
-                  raise RuntimeError("Даты не совпадают")
-
-              if data["documentDate"] != manifest["documentDate"]:
-                  raise RuntimeError("Даты документов не совпадают")
-
-              if data["count"] != len(data["records"]):
-                  raise RuntimeError("Ошибка количества записей")
-
-              total_records += data["count"]
-
-          if total_records != manifest["organizations"]:
-              raise RuntimeError("База неполная")
-
-          if total_records != 944207:
-              raise RuntimeError("Не совпадает контрольное количество")
-
-          test = json.loads(
-              (database / "011.json").read_text(
-                  encoding="utf-8"
-              )
-          )
-
-          record = test["records"]["7716586011"]
-
-          debt = sum(
-              item["total"]
-              for item in record["items"]
-          )
-
-          if debt != 368422446:
-              raise RuntimeError("Ошибка контрольной суммы")
-
-          size = sum(
-              path.stat().st_size
-              for path in site.rglob("*")
-              if path.is_file()
-          )
-
-          if size > 900000000:
-              raise RuntimeError("Превышен размер сайта")
-
-          print("=" * 50)
-          print("БАЗА ПРОВЕРЕНА")
-          print("Организаций:", total_records)
-          print("Дата сведений:", manifest["asOf"])
-          print("Контрольная сумма верна")
-          print("Размер сайта:", round(size / 1024**2, 2), "МБ")
-          print("=" * 50)
-
+              shard=f'{number:03d}'
+              d=read(database/(shard+'.json'))
+              require(d['shard']==shard and d['asOf']==m['asOf'] and d['documentDate']==m['documentDate'] and d['count']==len(d['records']), 'Неверная часть налоговой базы: '+shard)
+              total+=d['count']
+          require(total==m['organizations']==944207,'Неполная налоговая база')
+          record=read(database/'011.json')['records']['7716586011']
+          require(sum(item['total'] for item in record['items'])==368422446,'Ошибка контрольной суммы задолженности')
+          print('Налоговая база проверена:',total)
+          database=site/'staff_database'
+          m=read(database/'manifest.json')
+          require(m['version']==1 and m['dataset']=='7707329152-sshr2019' and m['year']==2025 and m['asOf']=='31.12.2025' and m['releaseDate']=='25.11.2026' and m['shards']==1000 and m['documents']==1922430 and m['duplicates']==0,'Неверный манифест численности')
+          total=0
+          for number in range(1000):
+              shard=f'{number:03d}'
+              d=read(database/(shard+'.json'))
+              require(d['version']==1 and d['year']==m['year'] and d['shard']==shard and d['count']==len(d['records']),'Неверная часть базы численности: '+shard)
+              require(all(re.fullmatch(r'[0-9]{10}',k) and k.endswith(shard) and type(v) is int and v>=0 for k,v in d['records'].items()),'Неверные записи численности: '+shard)
+              total+=d['count']
+          require(total==m['organizations']==1922430,'Неполная база численности')
+          require(read(database/'011.json')['records'].get('7716586011')==38,'Контроль АГАТ СОФТ не пройден')
+          require('9723245520' not in read(database/'520.json')['records'],'Контроль МИНЕРАТОРГ не пройден')
+          print('База численности проверена:',total)
+          size=sum(p.stat().st_size for p in site.rglob('*') if p.is_file())
+          require(size<=900000000,'Превышен размер сайта')
+          print('Размер сайта, МБ:',round(size/1024**2,2))
           PYTHON
 
       - name: Save permanent FNS backup
         if: steps.restore.outputs.backup == 'true'
         run: |
-          tar -czf fns-database.tar.gz \
-            -C site/fns_database .
-
-          gh release create "$RELEASE_TAG" \
-            fns-database.tar.gz \
-            --repo "$GITHUB_REPOSITORY" \
-            --target main \
-            --title "FNS Database 01.11.2026" \
-            --notes "Публичная выгрузка ФНС. Конкурсный прототип. 944207 организаций." \
-            --latest=false
-
-          echo "Постоянная копия базы сохранена"
+          tar -czf fns-database.tar.gz -C site/fns_database .
+          gh release create "$RELEASE_TAG" fns-database.tar.gz --repo "$GITHUB_REPOSITORY" --target main --title "FNS Database 01.11.2026" --notes "Публичная выгрузка ФНС. Конкурсный прототип. 944207 организаций." --latest=false
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
