@@ -46,7 +46,7 @@
     function extract(root){const lines=[];function visit(el){if(!el||['BUTTON','INPUT','SELECT','TEXTAREA','LABEL','SCRIPT','STYLE'].includes(el.tagName)||el.dataset?.reportSkip==='1')return;
         if(el.tagName==='TABLE'){for(const tr of el.rows)lines.push(Array.from(tr.cells).map(c=>c.textContent.trim()).join(' | '));return;}
         if(el.tagName==='A'){lines.push(el.textContent+' — '+el.href);return;}
-        if(['H1','H2','H3','H4','H5','H6','SUMMARY','P','LI','SMALL'].includes(el.tagName)){const t=el.textContent.trim();if(t)lines.push(t);return;}
+                if(['H1','H2','H3','H4','H5','H6','SUMMARY','P','LI','SMALL','STRONG'].includes(el.tagName)){const t=el.textContent.trim();if(t)lines.push(t);return;}
         for(const c of el.children)visit(c);
     }visit(root);return lines.join('\n');}
     checkRender=function(inn,egrulResult,tax,egrulMessage,taxMessage,elapsed){
