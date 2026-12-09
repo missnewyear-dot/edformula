@@ -1,7 +1,7 @@
 /* Единая формула 0.11 — предварительная оценка, документы, история, отчёт. */
 (() => {
     'use strict';
-    const VERSION='0.11', KEY='edformula.history.v1';
+    const VERSION='0.11.1', KEY='edformula.history.v1';
     if(typeof checkRender!=='function'||typeof checkPanel==='undefined') return;
     const prev=checkRender;
     const legalNames=['Арбитражные дела','Банкротство','Исполнительные производства','Банковские счета'];
