@@ -1,7 +1,7 @@
-/* Единая формула 0.10 — предварительная оценка, документы, история, отчёт. */
+/* Единая формула 0.11 — предварительная оценка, документы, история, отчёт. */
 (() => {
     'use strict';
-    const VERSION='0.10', KEY='edformula.history.v1';
+    const VERSION='0.11', KEY='edformula.history.v1';
     if(typeof checkRender!=='function'||typeof checkPanel==='undefined') return;
     const prev=checkRender;
     const legalNames=['Арбитражные дела','Банкротство','Исполнительные производства','Банковские счета'];
@@ -46,7 +46,7 @@
     function extract(root){const lines=[];function visit(el){if(!el||['BUTTON','INPUT','SELECT','TEXTAREA','LABEL','SCRIPT','STYLE'].includes(el.tagName)||el.dataset?.reportSkip==='1')return;
         if(el.tagName==='TABLE'){for(const tr of el.rows)lines.push(Array.from(tr.cells).map(c=>c.textContent.trim()).join(' | '));return;}
         if(el.tagName==='A'){lines.push(el.textContent+' — '+el.href);return;}
-        if(['H2','H3','SUMMARY','P','LI','SMALL'].includes(el.tagName)){const t=el.textContent.trim();if(t)lines.push(t);return;}
+        if(['H1','H2','H3','H4','H5','H6','SUMMARY','P','LI','SMALL'].includes(el.tagName)){const t=el.textContent.trim();if(t)lines.push(t);return;}
         for(const c of el.children)visit(c);
     }visit(root);return lines.join('\n');}
     checkRender=function(inn,egrulResult,tax,egrulMessage,taxMessage,elapsed){
@@ -107,7 +107,12 @@
             refresh();const savedAt=new Date().toISOString();const id=globalThis.crypto?.randomUUID?.()||savedAt+'-'+Math.random().toString(36).slice(2);
             const legalText=legal.map((s,i)=>`${legalNames[i]}: ${labels[s.status]}${s.at?' ('+s.at+')':''}${s.note?'\n  Основание: '+s.note:''}`).join('\n');
             const documentText=items.map(x=>`${x.title}: ${docLabels[x.status]}${x.note?' — '+x.note:''}`).join('\n');
-            const report=['ЕДИНАЯ ФОРМУЛА — ПРЕДВАРИТЕЛЬНАЯ СПРАВКА',`Дата формирования: ${new Date(savedAt).toLocaleString('ru-RU')}`,`ИНН: ${inn}`,`Итог: ${rating}`,reasonLine.textContent,'Решение о договоре принимает ответственный специалист. Ручные результаты не подтверждены автоматически. PDF-оригиналы ГИР БО не сверены.',`Предмет: ${subject.value||'не указан'}\nСумма (как введено сотрудником): ${amount.value||'не указана'}\nСрок: ${term.value||'не указан'}`,'\nРЕЗУЛЬТАТЫ ПРОВЕРКИ',extract(checkPanel),'\nЗАФИКСИРОВАННЫЕ ЮРИДИЧЕСКИЕ РЕЗУЛЬТАТЫ',legalText,'\nПЕРЕЧЕНЬ ДОКУМЕНТОВ',documentText].join('\n');
+            const latest=finance?.reports?.[0];
+            const rub=n=>typeof n==='number'&&Number.isFinite(n)?n.toLocaleString('ru-RU',{style:'currency',currency:'RUB'}):'Не подтверждено';
+            const money=(code)=>latest?.unit==='thousand_rub'&&typeof latest.financialResult?.[code]==='number'?rub(latest.financialResult[code]*1000):'Не подтверждено';
+            const metric=(m,suffix='')=>typeof m?.value==='number'&&Number.isFinite(m.value)?m.value.toLocaleString('ru-RU',{maximumFractionDigits:6})+suffix:'Не оценено';
+            const brief=[`Организация: ${company?.name||tax?.record?.name||'Наименование не установлено'}`,`ОГРН: ${company?.ogrn||'Не подтверждён'}`,`Регистрация: ${company?.registrationDate||'Не подтверждена'}`,`Уставный капитал: ${company?.capitalRub!=null&&String(company.capitalRub).trim()!==''&&Number.isFinite(Number(company.capitalRub))?rub(Number(company.capitalRub)):'Не подтверждён'}`,`Налоговая задолженность: ${tax?.record&&Number.isFinite(tax?.totals?.total)?rub(tax.totals.total/100)+' (на '+(tax.manifest?.asOf||'неизвестную дату')+')':'Не подтверждена'}`,`Среднесписочная численность: ${staff||'Не подтверждена'}`,`Финансовая отчётность: ${latest?.year||'Не получена'}`,`Выручка: ${money('2110')}`,`Чистая прибыль / убыток: ${money('2400')}`,`Финансовая независимость: ${metric(latest?.metrics?.autonomy)}`,`Рентабельность деятельности: ${metric(latest?.metrics?.profitability,'%')}`,`Изменение выручки: ${metric(finance?.revenueChange,'%')}`,`Износ основных средств: ${metric(latest?.metrics?.wear,'%')}`].join('\n');
+            const report=['ЕДИНАЯ ФОРМУЛА — ПРЕДВАРИТЕЛЬНАЯ СПРАВКА',`Дата формирования: ${new Date(savedAt).toLocaleString('ru-RU')}`,`ИНН: ${inn}`,`Итог: ${rating}`,reasonLine.textContent,'Решение о договоре принимает ответственный специалист. Ручные результаты не подтверждены автоматически. PDF-оригиналы ГИР БО не сверены.',`Предмет: ${subject.value||'не указан'}\nСумма (как введено сотрудником): ${amount.value||'не указана'}\nСрок: ${term.value||'не указан'}`,'\nКРАТКОЕ РЕЗЮМЕ',brief,'\nПОДРОБНЫЕ РЕЗУЛЬТАТЫ ПРОВЕРКИ',extract(checkPanel),'\nЗАФИКСИРОВАННЫЕ ЮРИДИЧЕСКИЕ РЕЗУЛЬТАТЫ',legalText,'\nПЕРЕЧЕНЬ ДОКУМЕНТОВ',documentText].join('\n');
             return {id,inn,name:company?.name||tax?.record?.name||inn,savedAt,rating,report};
         }
         if(save){save.disabled=false;save.addEventListener('click',()=>{try{const r=snapshot();const old=read();if(old.length>=30){msg.textContent='Достигнут предел 30 записей. Удалите ненужную запись в истории.';return;}write([r,...old]);msg.textContent='Проверка сохранена локально. Откройте «История проверок».';refreshHistory();}catch(e){msg.textContent='Сохранение недоступно: '+e.message+'; скачайте отчёт.';}});}
