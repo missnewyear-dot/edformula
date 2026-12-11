@@ -1,4 +1,4 @@
-/* Единая формула 0.13.1 — оценка по внутренней методике. */
+/* Единая формула 0.13.2 — оценка по внутренней методике. */
 (function(root){
 'use strict';
 function validTaxException(bank){
@@ -20,14 +20,19 @@ function assessRisk(input){
     });
     const legalIds=new Set(['identity','status','address','activity','director','owners','age']);
     const finIds=new Set(['autonomy','profit','wear','revenue','capital','tax']);
-    for(const m of manual){if(m.status==='ok')continue;const g=finIds.has(m.id)?fin:legalIds.has(m.id)?law:general;g[m.status==='bad'?'red':'yellow'].push(m.title||m.id);}
+    for(const m of manual){if(m.status==='ok')continue;const g=finIds.has(m.id)?fin:legalIds.has(m.id)?law:general;g[m.status==='bad'?'red':'yellow'].push((m.status==='bad'?'Не соответствует: ':m.status==='warn'?'Требует внимания: ':'Не проверено: ')+(m.title||m.id));}
     for(const m of fm)if(m&&['red','yellow'].includes(m.status))fin[m.status].push(m.title||'Автоматический финансовый показатель');
     const autoFlags=fm.filter(m=>m&&['red','yellow'].includes(m.status)).length, raw=Number(input.attention);
     if(!Number.isFinite(raw)||raw<0)general.yellow.push('Не удалось определить автоматические предупреждения');
     else if(raw>autoFlags)general.yellow.push('Неустранённые предупреждения из автоматических источников: '+(raw-autoFlags));
     if(manual.length!==input.expectedManual||!input.expectedManual)general.yellow.push('Не все обязательные экспертные критерии доступны');
     if(!input.nameConfirmed)law.yellow.push('Наименование не подтверждено сотрудником');
-    if(input.nameConflict)law.yellow.push('Расхождение наименования с автоматическими сведениями');
+    if(input.nameConflict)law.yellow.push('Расхождения ручных и автоматических реквизитов: '+(input.recordConflicts||['наименование']).join(', '));
+    if(input.recordReady===false)law.yellow.push('Зафиксировать обязательные реквизиты и действующий статус организации');
+    if(input.ownershipReady===false)law.yellow.push('Подтвердить состав участников и согласованность номиналов с капиталом');
+    if(['liquidation','terminated'].includes(input.manualStatus))law.red.push('По ручным сведениям: '+(input.manualStatus==='liquidation'?'организация в процессе ликвидации':'организация прекратила деятельность'));
+    if(input.manualRevenueDecline)fin.yellow.push('Снижение выручки по ручным финансовым данным — запросить пояснение');
+    if(input.periodConflict)fin.yellow.push('Согласовать отчётные годы ручных финансовых показателей');
     if(!input.contractReady)general.yellow.push('Заполнить параметры договора');
     if(input.dirty)general.yellow.push('Есть изменения, требующие фиксации');
     if(!docs.length||docs.some(d=>d.status!=='verified'&&!(d.status==='na'&&d.optional===true)))general.yellow.push('Завершить проверку обязательных документов и устранить замечания');

@@ -1,7 +1,7 @@
 /* Единая формула 0.9 — ручная фиксация юридических проверок. */
 (() => {
     'use strict';
-    const VERSION = '0.13.1';
+    const VERSION = '0.13.2';
     if (typeof checkRender !== 'function' || typeof checkPanel === 'undefined' || typeof checkText !== 'function') return;
     const previousRender = checkRender;
     const groups = [
@@ -103,7 +103,7 @@
                     const lab=checkText(bankBox,'label',title);lab.style.display='block';const f=document.createElement('input');f.type='text';f.maxLength=500;lab.appendChild(f);bankFields[key]=f;
                 }
                 const lab=checkText(bankBox,'label','Подтверждено юристом: все выявленные ограничения связаны только с текущими налоговыми платежами');
-                const c=document.createElement('input');c.type='checkbox';lab.prepend(c);bankFields.approved=c;
+                lab.className='ef-check-label';const c=document.createElement('input');c.type='checkbox';lab.prepend(c);bankFields.approved=c;
                 const sync=()=>{bankBox.hidden=!['found','tax_current'].includes(select.value);};select.addEventListener('change',sync);sync();
             }
             const nl=checkText(form,'label','Подтверждение результата / примечание');nl.htmlFor=noteId;
