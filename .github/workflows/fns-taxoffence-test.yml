@@ -1,0 +1,126 @@
+name: FNS Taxoffence Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-taxoffence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download and inspect official FNS XML archive
+        run: |
+          python3 <<'PYTHON'
+          import collections
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import time
+          import urllib.request
+          import zipfile
+          import xml.etree.ElementTree as ET
+
+          URL = 'https://file.nalog.ru/opendata/7707329152-taxoffence/data-20261201-structure-20181201.zip'
+          TARGETS = ('7716586011', '9723245520')
+          MAX_DOWNLOAD = 300 * 1024**2
+          MAX_XML = 3 * 1024**3
+
+
+          def name(tag):
+              return tag.rsplit('}', 1)[-1]
+
+
+          def inspect_archive(archive):
+              documents = 0
+              dates = collections.Counter()
+              shapes = collections.Counter()
+              root_shapes = collections.Counter()
+              found = {inn: {'count': 0, 'samples': []} for inn in TARGETS}
+              example = None
+              missing_inn = 0
+              with zipfile.ZipFile(archive) as z:
+                  members = [x for x in z.infolist() if not x.is_dir() and x.filename.lower().endswith('.xml')]
+                  if not members:
+                      raise RuntimeError('No XML members: ' + str([x.filename for x in z.infolist()[:10]]))
+                  unpacked = sum(x.file_size for x in members)
+                  if unpacked > MAX_XML:
+                      raise RuntimeError('Unpacked XML exceeds safety limit')
+                  print('XML files:', len(members), '| uncompressed bytes:', unpacked, flush=True)
+                  for idx, member in enumerate(members, 1):
+                      with z.open(member) as f:
+                          events = ET.iterparse(f, events=('start', 'end'))
+                          _, root = next(events)
+                          root_shapes[(name(root.tag), tuple(sorted(root.attrib)))] += 1
+                          for event, elem in events:
+                              if event != 'end' or name(elem.tag) != 'Документ':
+                                  continue
+                              documents += 1
+                              nodes = list(elem.iter())
+                              shape = tuple(sorted(set((name(n.tag), tuple(sorted(n.attrib))) for n in nodes)))
+                              shapes[shape] += 1
+                              dates[elem.attrib.get('ДатаДок', 'UNKNOWN')] += 1
+                              inns = {v for n in nodes for k, v in n.attrib.items() if name(k) == 'ИННЮЛ' and re.fullmatch(r'\d{10}', v)}
+                              inns.update((n.text or '').strip() for n in nodes if name(n.tag) == 'ИННЮЛ' and re.fullmatch(r'\d{10}', (n.text or '').strip()))
+                              if not inns:
+                                  missing_inn += 1
+                              if example is None:
+                                  # Schema-only sample: no unrelated company names or identifiers.
+                                  example = [{'tag': name(n.tag), 'attributes': sorted(n.attrib), 'has_text': bool((n.text or '').strip())} for n in nodes]
+                              for inn in inns.intersection(TARGETS):
+                                  bucket = found[inn]
+                                  bucket['count'] += 1
+                                  if len(bucket['samples']) < 5:
+                                      bucket['samples'].append({'file': member.filename, 'xml': ET.tostring(elem, encoding='unicode')[:12000]})
+                              elem.clear()
+                              root.clear()
+                      if idx % 100 == 0:
+                          print(f'Processed {idx}/{len(members)} XML | documents: {documents}', flush=True)
+              result = {'source': URL, 'xml_files': len(members), 'xml_bytes': unpacked, 'documents': documents, 'documents_without_recognized_inn': missing_inn, 'document_dates': dict(dates), 'root_shapes': [{'tag': tag, 'attributes': list(attrs), 'files': count} for (tag, attrs), count in root_shapes.most_common(10)], 'document_shapes': [{'elements': [{'tag': tag, 'attributes': list(attrs)} for tag, attrs in shape], 'documents': count} for shape, count in shapes.most_common(10)], 'example_structure': example, 'control_inns': found}
+              print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
+              pathlib.Path('taxoffence-diagnostics.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+              if not documents or missing_inn:
+                  raise RuntimeError('Document/INN schema needs review; absence cannot be interpreted as no offence')
+              return result
+
+
+          def main():
+              started = time.monotonic()
+              archive = pathlib.Path('taxoffence.zip')
+              req = urllib.request.Request(URL, headers={'User-Agent': 'Edformula-Prototype/0.13.3'})
+              size = 0
+              digest = hashlib.sha256()
+              print('FNS TAXOFFENCE DIAGNOSTICS | source:', URL, flush=True)
+              with urllib.request.urlopen(req, timeout=90) as response, archive.open('wb') as out:
+                  print('HTTP:', response.status, '| Content-Type:', response.headers.get('Content-Type'), flush=True)
+                  while True:
+                      data = response.read(1024**2)
+                      if not data:
+                          break
+                      size += len(data)
+                      if size > MAX_DOWNLOAD:
+                          raise RuntimeError('Download exceeds safety limit')
+                      digest.update(data)
+                      out.write(data)
+              print('ZIP bytes:', size, '| SHA256:', digest.hexdigest(), flush=True)
+              if not zipfile.is_zipfile(archive):
+                  raise RuntimeError('Response is not a ZIP archive')
+              inspect_archive(archive)
+              print('Elapsed seconds:', round(time.monotonic() - started, 2), flush=True)
+              print('FNS TAXOFFENCE DIAGNOSTICS COMPLETE', flush=True)
+
+
+          if __name__ == '__main__':
+              main()
+          PYTHON
+      - name: Save diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: taxoffence-diagnostics
+          path: taxoffence-diagnostics.json
+          if-no-files-found: warn
+          retention-days: 7
