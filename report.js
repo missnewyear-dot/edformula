@@ -1,7 +1,7 @@
-/* Единая формула 0.13 — автоматическая и ручная экспертная проверка. */
+/* Единая формула 0.13.1 — уточнённая логика оценки. */
 (() => {
     'use strict';
-    const VERSION='0.13', KEY='edformula.history.v1';
+    const VERSION='0.13.1', KEY='edformula.history.v1';
     if(typeof checkRender!=='function'||typeof checkPanel==='undefined') return;
     const prev=checkRender;
     let manualOnly=false;
@@ -96,7 +96,7 @@
             report:()=>['Режим: '+mode,'Наименование по данным сотрудника: '+(identity.name||'Не подтверждено')+(identity.at?' | '+identity.source+' | Зафиксировано: '+identity.at:''),...entries.map(x=>`${x.group} / ${x.title}: ${manualLabels[x.status]}${x.value!==null?' (значение: '+x.value+')':''}${x.at?' | Источник: '+x.source+' | Дата сведений: '+x.date+' | Зафиксировано: '+x.at+'\n  Основание: '+x.note:''}`)].join('\n')};
     }
     const legalNames=['Арбитражные дела','Банкротство','Исполнительные производства','Банковские счета'];
-    const labels={pending:'Не проверено',found:'Выявлены сведения',none:'Не найдено в пределах поиска',unavailable:'Источник недоступен'};
+    const labels={pending:'Не проверено',found:'Выявлены сведения',none:'Не найдено в пределах поиска',unavailable:'Источник недоступен',signals:'Признаки банкротства, стадия не подтверждена',tax_current:'Документированное исключение по текущим налоговым платежам'};
     const docLabels={pending:'Не проверено',requested:'Запрошено',verified:'Проверено сотрудником',issue:'Есть замечания',na:'Не применимо'};
     const colors={red:'#a61b1b',yellow:'#805800',gray:'#555',green:'#16713e'};
     const add=(p,t,s)=>checkText(p,t,s);
@@ -157,7 +157,7 @@
         const documentProgress=add(docs,'p','');
         const heading=Array.from(checkPanel.children).find(e=>e.tagName==='H2'&&e.textContent==='Предварительное заключение');if(!heading)return;
         const ratingBox=document.createElement('div');ratingBox.style.cssText='border:1px solid #999;padding:12px;margin:12px 0';ratingBox.dataset.reportSkip='1';heading.after(ratingBox);
-        add(ratingBox,'h3','Предварительный светофор');const ratingLine=add(ratingBox,'p','');ratingLine.style.fontWeight='bold';const reasonLine=add(ratingBox,'p','');add(ratingBox,'small','Рабочая логика прототипа: не законодательный запрет и не окончательное решение о договоре. Зелёный статус возможен только при всех подтверждённых критериях, юридических разделах и документах, без неустранённых предупреждений. Это рекомендация к согласованию, а не разрешение на договор.');
+        add(ratingBox,'h3','Предварительный светофор');const ratingLine=add(ratingBox,'p','');ratingLine.style.fontWeight='bold';const reasonLine=add(ratingBox,'p','');const reviewLine=add(ratingBox,'p','');reviewLine.className='ef-review-types';add(ratingBox,'small','Рабочая логика прототипа: не законодательный запрет и не окончательное решение о договоре. Зелёный статус возможен только при всех подтверждённых критериях, юридических разделах и документах, без неустранённых предупреждений. Это рекомендация к согласованию, а не разрешение на договор.');
         let rating='';
         const oldConclusion=Array.from(checkPanel.children).find(e=>e.tagName==='P'&&e.textContent.startsWith('Окончательная оценка контрагента невозможна.'));if(oldConclusion)oldConclusion.dataset.efConclusion='1';
         const manual=createManual(company,tax,inn,only,refresh);
@@ -171,30 +171,26 @@
         });
         function refresh(){
             const found=legal.filter(x=>x.status==='found').length;
-            const done=legal.filter(x=>['found','none'].includes(x.status)).length;
+            const done=legal.filter(x=>['found','none','signals','tax_current'].includes(x.status)).length;
             const docDone=items.filter(x=>['verified','na','issue'].includes(x.status)).length;
             const docIssues=items.filter(x=>x.status==='issue').length;
-            const fm=[...Object.values(finance?.reports?.[0]?.metrics||{}),finance?.revenueChange];
+            const fm=[...Object.entries(finance?.reports?.[0]?.metrics||{}).map(([key,m])=>({...m,title:({autonomy:'Финансовая независимость',profitability:'Рентабельность деятельности',wear:'Износ основных средств'})[key]||key})),{...finance?.revenueChange,title:'Динамика выручки'}];
             const high=fm.filter(x=>x?.status==='red').length;
-            const attention=Number(row('Выявлено обстоятельств для внимания')?.textContent.split(': ').pop())||0;
+            const attentionRow=row('Выявлено обстоятельств для внимания');const attention=attentionRow?Number(attentionRow.textContent.split(': ').pop()):NaN;
             const manualDone=manual.entries.filter(x=>x.status!=='pending').length;
             const manualBad=manual.entries.filter(x=>x.status==='bad').length;
             const manualWarn=manual.entries.filter(x=>x.status==='warn').length;
-            const allManual=manual.entries.length===manual.expected&&manual.entries.every(x=>x.status==='ok');
-            const allDocs=items.length>0&&items.every(x=>['verified','na'].includes(x.status));
             const dirty=manual.dirty.size+dirtyForms.size;
             const conflict=manual.nameConflict();
-            const complete=allManual&&!!manual.identity.name&&!conflict&&legal.every(x=>x.status==='none')&&allDocs&&!dirty&&!attention&&!high&&contractReady();
             const any=!!(company||tax?.record||finance?.status==='ok'||/^\d+ чел\./.test(staff)||done||docDone||manualDone||manual.identity.name||dirty||items.some(x=>x.status==='requested'));
 
-            let level='gray';rating='Недостаточно данных';
-            if(found||high||manualBad){level='red';rating='Высокий риск / требуется решение специалиста';}
-            else if(complete){level='green';rating='Рекомендован к согласованию';}
-            else if(any){level='yellow';rating='Требуется дополнительная проверка';}
+            const result=typeof window.efAssessRisk==='function'?window.efAssessRisk({legal,manual:manual.entries,expectedManual:manual.expected,docs:items,financeMetrics:fm,attention,nameConfirmed:!!manual.identity.name,nameConflict:conflict,contractReady:contractReady(),dirty,any}):{level:(found||high||manualBad)?'red':'yellow',rating:(found||high||manualBad)?'Высокий риск / не рекомендован к заключению договора':'Требуется дополнительная проверка',recommendations:['Модуль оценки не загрузился. Перезагрузите страницу.'],exceptions:[]};
+            const {level}=result;rating=result.rating;const complete=level==='green';ratingBox.dataset.level=level;
             ratingLine.textContent=rating;ratingLine.style.color=colors[level];
-            const conclusion=Array.from(checkPanel.children).find(e=>e.tagName==='P'&&e.dataset.efConclusion==='1');if(conclusion)conclusion.textContent=complete?'Предварительная рекомендация к согласованию по зафиксированным сведениям. Решение принимает ответственный специалист.':'Окончательная оценка контрагента невозможна. Необходимо завершить проверки или передать выявленные риски специалисту.';
+            const conclusion=Array.from(checkPanel.children).find(e=>e.tagName==='P'&&e.dataset.efConclusion==='1');if(conclusion)conclusion.textContent=complete?'Предварительная рекомендация к согласованию по зафиксированным сведениям. Решение принимает ответственный специалист.':level==='red'?'По внутренней методике заключение договора не рекомендовано. Это не законодательный запрет; решение принимает ответственный специалист.':'Окончательная оценка контрагента невозможна. Необходимо завершить проверки или передать выявленные риски специалисту.';
             reasonLine.textContent=`Юридические результаты: ${done} из 4; выявлено сведений: ${found}. Финансовые показатели с высоким риском: ${high}. Прочие автоматические предупреждения: ${attention}. Документы с зафиксированной оценкой: ${docDone} из ${items.length}; замечания: ${docIssues}. Экспертные критерии: ${manualDone} из ${manual.expected}; критические: ${manualBad}; требуют внимания: ${manualWarn}. Режим: ${manual.mode}.${!contractReady()?' Для зелёного статуса заполните предмет, срок и положительную сумму договора.':''}${dirty?' Есть незафиксированные изменения или оценки, требующие повторной фиксации: '+dirty+'.':''}${conflict?' Наименование расходится с автоматическими сведениями.':''}`;
-            docSummary.textContent='Документы и полномочия — '+(docDone?'проверено частично ('+docDone+' из '+items.length+')':'не проверено');
+            reviewLine.textContent=[...(level==='gray'?['Заполните сведения и экспертные критерии.']:result.recommendations),...result.exceptions].join('\n');
+            docSummary.textContent='Документы и полномочия — '+(docDone===items.length&&items.length?'проверено полностью ('+docDone+' из '+items.length+'; замечания: '+docIssues+')':docDone?'проверено частично ('+docDone+' из '+items.length+')':'не проверено');
             documentProgress.textContent=`Зафиксировано оценок документов: ${docDone} из ${items.length}.`;
         }
         items.forEach(item=>{
@@ -210,9 +206,8 @@
             const d=section(name), sel=d?.querySelector('#legal-status-'+i), note=d?.querySelector('#legal-note-'+i);
             const save=Array.from(d?.querySelectorAll('button')||[]).find(b=>b.textContent==='Зафиксировать результат');
             if(!sel||!note||!save)return;
-            for(const f of [sel,note])for(const event of ['change','input'])f.addEventListener(event,()=>{dirtyForms.add('legal'+i);refresh();});
-            // Слушатель добавляется после исходного: считываем только успешно зафиксированные данные.
-            save.addEventListener('click',()=>{const msg=save.nextElementSibling?.textContent||'';if(sel.value==='pending'&&msg==='Результат сброшен.'){legal[i]={status:'pending',note:'',at:''};dirtyForms.delete('legal'+i);}else if(msg.startsWith('Зафиксировано сотрудником: ')&&Object.hasOwn(labels,sel.value)&&note.value.trim()){legal[i]={status:sel.value,note:note.value.trim(),at:new Date().toLocaleString('ru-RU')};dirtyForms.delete('legal'+i);}refresh();});
+            for(const event of ['change','input'])d.addEventListener(event,e=>{if(e.target.readOnly)return;dirtyForms.add('legal'+i);refresh();});
+            d.addEventListener('ef-legal-result',e=>{if(!Object.hasOwn(labels,e.detail?.status))return;legal[i]=e.detail;dirtyForms.delete('legal'+i);refresh();});
         });
         const controls=Array.from(checkPanel.children).filter(e=>e.tagName==='BUTTON');
         const save=controls.find(b=>b.textContent==='Сохранить проверку'), get=controls.find(b=>b.textContent==='Скачать отчет');
@@ -226,7 +221,7 @@
             const money=(code)=>latest?.unit==='thousand_rub'&&typeof latest.financialResult?.[code]==='number'?rub(latest.financialResult[code]*1000):'Не подтверждено';
             const metric=(m,suffix='')=>typeof m?.value==='number'&&Number.isFinite(m.value)?m.value.toLocaleString('ru-RU',{maximumFractionDigits:6})+suffix:'Не оценено';
             const brief=[`Организация: ${company?.name||tax?.record?.name||(manual.identity.name?manual.identity.name+' (введено сотрудником)':'Наименование не установлено')}`,`ОГРН: ${company?.ogrn||'Не подтверждён'}`,`Регистрация: ${company?.registrationDate||'Не подтверждена'}`,`Уставный капитал: ${company?.capitalRub!=null&&String(company.capitalRub).trim()!==''&&Number.isFinite(Number(company.capitalRub))?rub(Number(company.capitalRub)):'Не подтверждён'}`,`Налоговая задолженность: ${tax?.record&&Number.isFinite(tax?.totals?.total)?rub(tax.totals.total/100)+' (на '+(tax.manifest?.asOf||'неизвестную дату')+')':'Не подтверждена'}`,`Среднесписочная численность: ${staff||'Не подтверждена'}`,`Финансовая отчётность: ${latest?.year||'Не получена'}`,`Выручка: ${money('2110')}`,`Чистая прибыль / убыток: ${money('2400')}`,`Финансовая независимость: ${metric(latest?.metrics?.autonomy)}`,`Рентабельность деятельности: ${metric(latest?.metrics?.profitability,'%')}`,`Изменение выручки: ${metric(finance?.revenueChange,'%')}`,`Износ основных средств: ${metric(latest?.metrics?.wear,'%')}`].join('\n');
-            const report=['ЕДИНАЯ ФОРМУЛА — ПРЕДВАРИТЕЛЬНАЯ СПРАВКА',`Дата формирования: ${new Date(savedAt).toLocaleString('ru-RU')}`,`ИНН: ${inn}`,`Итог: ${rating}`,reasonLine.textContent,'Решение о договоре принимает ответственный специалист. Ручные результаты не подтверждены автоматически. PDF-оригиналы ГИР БО не сверены.',`Предмет: ${subject.value||'не указан'}\nСумма (как введено сотрудником): ${amount.value||'не указана'}\nСрок: ${term.value||'не указан'}`,'\nКРАТКОЕ РЕЗЮМЕ',brief,'\nПОДРОБНЫЕ РЕЗУЛЬТАТЫ ПРОВЕРКИ',extract(checkPanel),'\nРУЧНАЯ ЭКСПЕРТНАЯ ПРОВЕРКА',manual.report(),'\nЗАФИКСИРОВАННЫЕ ЮРИДИЧЕСКИЕ РЕЗУЛЬТАТЫ',legalText,'\nПЕРЕЧЕНЬ ДОКУМЕНТОВ',documentText].join('\n');
+            const report=['ЕДИНАЯ ФОРМУЛА — ПРЕДВАРИТЕЛЬНАЯ СПРАВКА',`Дата формирования: ${new Date(savedAt).toLocaleString('ru-RU')}`,`ИНН: ${inn}`,`Итог: ${rating}`,reasonLine.textContent,reviewLine.textContent,'Решение о договоре принимает ответственный специалист. Ручные результаты не подтверждены автоматически. PDF-оригиналы ГИР БО не сверены.',`Предмет: ${subject.value||'не указан'}\nСумма (как введено сотрудником): ${amount.value||'не указана'}\nСрок: ${term.value||'не указан'}`,'\nКРАТКОЕ РЕЗЮМЕ',brief,'\nПОДРОБНЫЕ РЕЗУЛЬТАТЫ ПРОВЕРКИ',extract(checkPanel),'\nРУЧНАЯ ЭКСПЕРТНАЯ ПРОВЕРКА',manual.report(),'\nЗАФИКСИРОВАННЫЕ ЮРИДИЧЕСКИЕ РЕЗУЛЬТАТЫ',legalText,'\nПЕРЕЧЕНЬ ДОКУМЕНТОВ',documentText].join('\n');
             return {id,inn,name:company?.name||tax?.record?.name||manual.identity.name||inn,savedAt,rating,report};
         }
         if(save){save.disabled=false;save.addEventListener('click',()=>{try{const r=snapshot();const old=read();if(old.length>=30){msg.textContent='Достигнут предел 30 записей. Удалите ненужную запись в истории.';return;}write([r,...old]);msg.textContent='Проверка сохранена локально. Откройте «История проверок».';refreshHistory();}catch(e){msg.textContent='Сохранение недоступно: '+e.message+'; скачайте отчёт.';}});}

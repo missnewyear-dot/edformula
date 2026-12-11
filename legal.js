@@ -1,7 +1,7 @@
 /* Единая формула 0.9 — ручная фиксация юридических проверок. */
 (() => {
     'use strict';
-    const VERSION = '0.9';
+    const VERSION = '0.13.1';
     if (typeof checkRender !== 'function' || typeof checkPanel === 'undefined' || typeof checkText !== 'function') return;
     const previousRender = checkRender;
     const groups = [
@@ -12,7 +12,7 @@
          advice:'Передать сведения юристу: по строгому критерию интервью любое найденное дело требует решения об отказе; это не законодательный запрет.'},
         {title:'Банкротство', url:'https://fedresurs.ru/', source:'Федресурс / КАД Арбитр', extra:'https://kad.arbitr.ru/',
          steps:'Найдите организацию по ИНН или ОГРН, проверьте сообщения о банкротстве и намерениях кредиторов. Сверьте номер дела и стадию в КАД Арбитр.',
-         found:'Найдены признаки или сообщения о банкротстве', none:'В проверенных источниках сведения не найдены',
+         found:'Подтверждена процедура банкротства', none:'В проверенных источниках сведения не найдены',
          detail:'Какие реестры проверены, период, номер дела, дата сообщения, стадия процедуры либо границы поиска.',
          advice:'Срочно передать юристу для определения стадии и ограничений; при подтверждённой процедуре действует строгий критерий интервью.'},
         {title:'Исполнительные производства', url:'https://fssp.gov.ru/iss/ip/', source:'Банк данных ФССП',
@@ -26,7 +26,7 @@
          detail:'БИК или охват запроса, номера и даты решений, орган, причина и сумма ограничения (если доступны).',
          advice:'Передать юристу для оценки причины, суммы и действующих ограничений; уточнить исключения, связанные с текущими налоговыми платежами.'}
     ];
-    const statusText = {pending:'не проверено', found:'выявлены сведения (ручная проверка)', none:'сведения не найдены в пределах поиска (ручная проверка)', unavailable:'источник недоступен (не проверено)'};
+    const statusText = {pending:'не проверено', found:'выявлены сведения (ручная проверка)', none:'сведения не найдены в пределах поиска (ручная проверка)', unavailable:'источник недоступен (не проверено)', signals:'признаки банкротства, стадия не подтверждена', tax_current:'подтверждено исключение по текущим налоговым платежам (ручная проверка)'};
     function direct(name) {
         return Array.from(checkPanel.children).find(e => e.tagName==='P' && e.firstElementChild?.textContent===name+': ');
     }
@@ -65,12 +65,12 @@
         const state=groups.map(()=>({status:'pending',note:'',at:''}));
         function refresh(){
             results.replaceChildren();
-            const done=state.filter(x=>x.status==='found'||x.status==='none').length;
-            const flagged=state.filter(x=>x.status==='found').length;
+            const done=state.filter(x=>['found','none','signals','tax_current'].includes(x.status)).length;
+            const flagged=state.filter(x=>['found','signals'].includes(x.status)).length;
             progress.textContent=`Зафиксировано результатов: ${done} из 4. Требуют юридической оценки: ${flagged}.`;
             groups.forEach((g,i)=>{
                 const s=state[i];
-                checkText(results,'li',g.title+': '+statusText[s.status]+(s.status==='found'?' — '+g.advice:''));
+                checkText(results,'li',g.title+': '+statusText[s.status]+(['found','signals'].includes(s.status)?' — '+g.advice:''));
             });
         }
         groups.forEach((g,i)=>{
@@ -91,7 +91,21 @@
             for(const [value,name] of [['pending','Не проверено'],['found',g.found],['none',g.none],['unavailable','Источник недоступен']]){
                 const o=checkText(select,'option',name);o.value=value;
             }
+            if(i===1){const o=checkText(select,'option','Выявлены признаки / сообщения, стадия не подтверждена');o.value='signals';}
+            if(i===3){const o=checkText(select,'option','Только текущие налоговые платежи — подтверждено юристом');o.value='tax_current';}
             form.appendChild(select);
+            let bankFields=null;
+            if(i===3){
+                const bankBox=document.createElement('div');bankBox.hidden=true;form.appendChild(bankBox);
+                checkText(bankBox,'p','Укажите причину, сумму, орган, решение и подтверждение. Неизвестные сведения не снимают красный риск. Исключение допустимо только при подтверждении, что все ограничения относятся к текущим налоговым платежам.');
+                bankFields={};
+                for(const [key,title] of [['reason','Причина ограничения'],['amount','Общая сумма ограничений, руб.'],['authority','Орган, наложивший ограничение'],['decision','Номера, даты решений и источник'],['approval','Реквизиты заключения ответственного юриста']]){
+                    const lab=checkText(bankBox,'label',title);lab.style.display='block';const f=document.createElement('input');f.type='text';f.maxLength=500;lab.appendChild(f);bankFields[key]=f;
+                }
+                const lab=checkText(bankBox,'label','Подтверждено юристом: все выявленные ограничения связаны только с текущими налоговыми платежами');
+                const c=document.createElement('input');c.type='checkbox';lab.prepend(c);bankFields.approved=c;
+                const sync=()=>{bankBox.hidden=!['found','tax_current'].includes(select.value);};select.addEventListener('change',sync);sync();
+            }
             const nl=checkText(form,'label','Подтверждение результата / примечание');nl.htmlFor=noteId;
             const note=document.createElement('textarea');note.id=noteId;note.rows=4;note.maxLength=2000;note.placeholder=g.detail;
             note.style.cssText='box-sizing:border-box;width:100%;padding:10px;margin:6px 0;';form.appendChild(note);
@@ -99,14 +113,28 @@
             const message=checkText(form,'p','Результат ещё не зафиксирован.');message.setAttribute('aria-live','polite');
             select.addEventListener('change',()=>{message.textContent='Есть несохранённые изменения. Нажмите «Зафиксировать результат».';});
             note.addEventListener('input',()=>{message.textContent='Есть несохранённые изменения. Нажмите «Зафиксировать результат».';});
+            form.addEventListener('input',()=>{message.textContent='Есть несохранённые изменения. Нажмите «Зафиксировать результат».';});
+            form.addEventListener('change',()=>{message.textContent='Есть несохранённые изменения. Нажмите «Зафиксировать результат».';});
             save.addEventListener('click',()=>{
-                if(!Object.hasOwn(statusText,select.value))return;
+                if(!Object.hasOwn(statusText,select.value)||(select.value==='signals'&&i!==1)||(select.value==='tax_current'&&i!==3))return;
                 const text=note.value.trim();
                 if(select.value!=='pending'&&!text){message.textContent='Укажите параметры поиска или причину недоступности источника.';note.focus();return;}
-                state[i]={status:select.value,note:select.value==='pending'?'':text,at:select.value==='pending'?'':new Date().toLocaleString('ru-RU')};
+                let bank=null;
+                if(bankFields&&['found','tax_current'].includes(select.value)){
+                    bank=Object.fromEntries(Object.entries(bankFields).map(([k,f])=>[k,k==='approved'?f.checked:f.value.trim()]));
+                    if(select.value==='tax_current'){
+                        const raw=bank.amount.replace(/\s/g,'').replace(',','.');
+                        if(!bank.approved||!bank.reason||!bank.authority||!bank.decision||!bank.approval||!/^\d+(?:\.\d{1,2})?$/.test(raw)||!Number.isFinite(Number(raw))||Number(raw)<0){
+                            message.textContent='Исключение не зафиксировано: заполните все поля, сумму и подтверждение юриста. Предыдущий результат сохранён.';return;
+                        }
+                    }
+                }
+                const bankNote=bank?' | Причина: '+(bank.reason||'не установлена')+'; сумма: '+(bank.amount||'не установлена')+'; орган: '+(bank.authority||'не установлен')+'; решение: '+(bank.decision||'не установлено')+'; заключение юриста: '+(bank.approval||'не представлено')+'; исключение подтверждено: '+(select.value==='tax_current'?'да':'не применено'):'';
+                state[i]={status:select.value,note:select.value==='pending'?'':text+bankNote,at:select.value==='pending'?'':new Date().toLocaleString('ru-RU'),bank};
                 summary.textContent=g.title+' — '+statusText[state[i].status];
                 message.textContent=state[i].at?'Зафиксировано сотрудником: '+state[i].at+'; '+state[i].note:'Результат сброшен.';
                 refresh();
+                section.dispatchEvent(new CustomEvent('ef-legal-result',{detail:{...state[i],bank:state[i].bank?{...state[i].bank}:null}}));
             });
             section.appendChild(form);
         });
