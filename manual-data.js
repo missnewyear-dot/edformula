@@ -1,10 +1,16 @@
-/* Единая формула 0.13.2 — валидация ручных данных и финансовый калькулятор. */
+/* Единая формула 0.14.0 — валидация ручных данных и финансовый калькулятор. */
 (function(root){
 'use strict';
 function number(raw){
-    const s=String(raw??'').trim().replace(/[\s\u00a0\u202f]/g,'').replace(',','.');
-    if(!/^-?(?:\d+(?:\.\d+)?|\.\d+)$/.test(s))return null;
+    const input=String(raw??'').trim();
+    // Пробелы допускаются только между разрядами тысяч.
+    if(!/^-?(?:(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[.,]\d+)?|[.,]\d+)$/.test(input))return null;
+    const s=input.replace(/[ \u00a0\u202f]/g,'').replace(',','.');
     const n=Number(s);return Number.isFinite(n)&&Math.abs(n)<=Number.MAX_SAFE_INTEGER?n:null;
+}
+function money(raw){
+    const value=number(raw);
+    return value!==null&&value>=0&&/^\d+(?:[.,]\d{1,2})?$/.test(String(raw).trim().replace(/[ \u00a0\u202f]/g,''))&&value<=Number.MAX_SAFE_INTEGER/100?value:null;
 }
 function validOGRN(raw){const s=String(raw??'');return /^[15]\d{12}$/.test(s)&&Number(s.slice(0,12))%11%10===Number(s[12]);}
 function isoDate(raw){const s=String(raw??'').trim();const m=/^(\d{2})\.(\d{2})\.(\d{4})$/.exec(s);const v=m?`${m[3]}-${m[2]}-${m[1]}`:s;if(!/^\d{4}-\d{2}-\d{2}$/.test(v))return '';const d=new Date(v+'T00:00:00Z');return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===v?v:'';}
@@ -23,11 +29,18 @@ function calculate(id,raw){
 }
 function validateOwners(rows,capital){
     if(!Array.isArray(rows)||!rows.length)return {error:'Добавьте хотя бы одного участника.'};
-    const clean=[];for(const x of rows){const share=number(x.share),nominal=number(x.nominal);if(!String(x.name??'').trim()||!['individual','legal','government','municipal','other'].includes(x.kind)||share===null||share<=0||share>100||nominal===null||nominal<0)return {error:'Для каждого участника укажите имя/наименование, тип, долю более 0 и не более 100% и неотрицательный номинал.'};if(x.inn&&!/^\d{10}(?:\d{2})?$/.test(x.inn))return {error:'ИНН участника (если указан) должен содержать 10 или 12 цифр.'};clean.push({name:x.name.trim(),kind:x.kind,share,nominal,inn:String(x.inn??'').trim()});}
+    const clean=[];for(const x of rows){const share=number(x.share),nominal=money(x.nominal);if(!String(x.name??'').trim()||!['individual','legal','government','municipal','other'].includes(x.kind)||share===null||share<=0||share>100||nominal===null||nominal<0)return {error:'Для каждого участника укажите имя/наименование, тип, долю более 0 и не более 100% и неотрицательный номинал.'};if(x.inn&&!/^\d{10}(?:\d{2})?$/.test(x.inn))return {error:'ИНН участника (если указан) должен содержать 10 или 12 цифр.'};clean.push({name:x.name.trim(),kind:x.kind,share,nominal,inn:String(x.inn??'').trim()});}
     const sum=clean.reduce((s,x)=>s+x.share,0), nominalSum=clean.reduce((s,x)=>s+x.nominal,0);
     if(Math.abs(sum-100)>1e-6)return {error:'Сумма долей должна составлять 100%. Сейчас: '+sum.toFixed(6).replace(/0+$/,'').replace(/\.$/,'')+'%.'};
     if(capital!==null&&Math.abs(nominalSum-capital)>=.005)return {error:'Сумма номиналов не совпадает с указанным уставным капиталом.'};
+    const basis=capital??nominalSum;
+    if(!(basis>0))return {error:'При нулевом капитале требуется проверка специалистом. Сверьте основание распределения долей.'};
+    for(const [index,row] of clean.entries()){
+        const expected=basis*row.share/100;
+        if(Math.abs(row.nominal-expected)>.005+Number.EPSILON*basis)
+            return {error:'Участник '+(index+1)+' ('+row.name+'): при доле '+row.share+'% ожидается '+expected.toFixed(2)+' ₽. Сверьте номинал с документами.'};
+    }
     return {rows:clean,sum,nominalSum};
 }
-const api={number,validOGRN,isoDate,metricStatus,specs,calculate,validateOwners};if(root)root.efManualData=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
+const api={number,money,validOGRN,isoDate,metricStatus,specs,calculate,validateOwners};if(root)root.efManualData=api;if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })(typeof window!=='undefined'?window:null);

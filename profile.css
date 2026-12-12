@@ -1,0 +1,35 @@
+.ef-theme .ef-hero{align-items:flex-start;overflow-wrap:anywhere}
+.ef-theme .ef-hero-main h2{overflow-wrap:anywhere}
+.ef-theme .ef-id-list{display:flex;flex:0 0 100%;gap:5px 15px;flex-wrap:wrap}
+.ef-theme .ef-id-list span{white-space:nowrap}
+.ef-theme button.ef-verify-status{background:none;border:0;color:#563997;padding:3px 6px;margin:3px 0 0;min-height:32px;width:auto;font-size:12px;text-decoration:underline;text-underline-offset:2px}
+.ef-theme .ef-status-hand{font-size:13px;color:#51368a;margin-top:8px}
+.ef-theme .ef-full-name{font-size:13px;color:#565a73;line-height:1.45;margin:0 0 8px}
+.ef-theme .ef-hero-info{font-size:13px;line-height:1.45}
+.ef-theme .ef-hero-info p{margin:5px 0}
+.ef-theme .ef-card-source,.ef-theme .ef-contact small{display:block;color:#65617f;margin:6px 0;font-size:12px}
+.ef-theme .ef-hero-info :is(.ef-contacts,.ef-lookup),.ef-theme .ef-hero-info :is(.ef-units,.ef-add-contact){border:1px solid #e1dcf0;background:#faf9fe;padding:10px 12px;border-radius:10px;margin:10px 0}
+.ef-theme .ef-hero-info :is(.ef-units,.ef-add-contact){background:white}
+.ef-theme :is(.ef-contacts,.ef-lookup) summary,.ef-theme :is(.ef-contacts,.ef-lookup) a{font-size:13px;cursor:pointer;color:#543492;font-weight:600;line-height:1.4}
+.ef-theme :is(.ef-contacts,.ef-lookup) a{text-decoration:underline;text-underline-offset:2px}
+.ef-theme :is(.ef-contacts,.ef-lookup) h4{margin:12px 0 4px;color:#3e335e}
+.ef-theme :is(.ef-units,.ef-add-contact) ol{max-height:min(350px,48vh);overflow:auto;padding:0 6px 0 26px;margin:8px 0}
+.ef-theme :is(.ef-units,.ef-add-contact) li{border-top:1px solid #ece8f7;padding:8px 0}
+.ef-theme :is(.ef-units,.ef-add-contact) li::marker{color:#6550a0;font-weight:600}
+.ef-theme .ef-actual-hand{color:#543492}
+@media(min-width:621px){.ef-theme .ef-hero-info{flex:0 1 43%;min-width:0}}
+@media(max-width:620px){.ef-theme .ef-hero-info{min-width:0}.ef-theme :is(.ef-contacts,.ef-lookup){padding:9px}.ef-theme .ef-hero .ef-hero-ids{gap:4px 10px}}
+.ef-theme .ef-lookup{overflow-wrap:anywhere}
+.ef-theme .ef-search-links{display:flex;flex-wrap:wrap;gap:6px;margin:9px 0}
+.ef-theme .ef-search-links a{background:#eee9fb;border:1px solid #e1d8f8;border-radius:8px;padding:6px 9px;text-decoration:none;font-size:12px}
+.ef-theme .ef-search-links a:hover,.ef-theme .ef-search-links a:focus-visible{background:#e3dafb}
+.ef-theme .ef-lookup .ef-add-contact{margin-bottom:0}
+.ef-theme .ef-lookup label{display:block;color:#403551;margin:7px 0 2px}
+.ef-theme .ef-lookup select{width:100%;padding:8px;background:#fff;border:1px solid #cec8e6;border-radius:8px;margin-top:5px}
+.ef-theme .ef-lookup .ef-confirm-contact{display:flex;align-items:flex-start;gap:7px;margin:5px 0 10px;cursor:pointer}
+.ef-theme .ef-confirm-contact input{flex:none;width:17px;height:17px;accent-color:#6643b1;margin:0}
+.ef-theme .ef-lookup button{font-size:13px;border-radius:8px;padding:7px 10px;background:#6140ac;color:white}
+.ef-theme .ef-confirmed{padding:9px 0;border-top:1px solid #e0d9f3}
+.ef-theme .ef-confirmed button{background:#f0eafa;color:#563791;font-size:12px;margin:4px 8px 0 0;padding:4px 7px}
+.ef-theme .ef-contact-message{color:#57368e}
+.ef-theme .ef-contact-message:empty{display:none}

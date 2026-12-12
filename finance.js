@@ -1,13 +1,12 @@
 /* Единая формула 0.7 — расширение проверенного check.js 0.6. */
 (() => {
     'use strict';
-    const VERSION = '0.7';
+    const VERSION = APP_VERSION;
     if (typeof findEGRULCompany !== 'function' || typeof checkRender !== 'function' ||
         typeof loadJSON !== 'function' || typeof checkGroups === 'undefined') {
         console.error('Финансовый модуль: отсутствует основной модуль проверки');
         return;
     }
-    const originalLookup = findEGRULCompany;
     const originalRender = checkRender;
     const fmt = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 2});
     const valid = value => typeof value === 'number' && Number.isFinite(value);
@@ -52,7 +51,7 @@
         ['2220','Управленческие расходы'], ['2200','Прибыль (убыток) от продаж'], ['2400','Чистая прибыль (убыток)']
     ];
     function validateFinance(data, inn, ogrn) {
-        if (!data || data.inn !== inn || data.ogrn !== ogrn ||
+        if (!data || data.inn !== inn || (ogrn && data.ogrn !== ogrn) ||
             !Object.hasOwn(statuses, data.status) || !Array.isArray(data.reports)) {
             throw new Error('Ответ финансового API не подтверждён');
         }
@@ -67,31 +66,30 @@
         }
         return {...data, reports: []};
     }
-    // ЕГРЮЛ и налоговая база по-прежнему запускаются параллельно.
-    // ГИР БО начинается сразу после подтверждения ИНН и ОГРН по ЕГРЮЛ.
-    findEGRULCompany = async function(inn) {
-        const run = checkRun;
-        const result = await originalLookup(inn);
-        const ogrn = result.data?.ogrn;
-        if (run !== checkRun) return result;
-        if (!/^\d{13}$/.test(ogrn || '')) {
-            return {...result, finance: {status:'skipped', message:'ОГРН не подтверждён', reports:[]}};
+    // Поиск ГИР БО по ИНН не зависит от получения и разбора PDF ЕГРЮЛ.
+    window.efLookupFinance = async function(inn, registration) {
+        const path=API_URL+'/api/finance/'+encodeURIComponent(inn);
+        let ogrn, data=await loadJSON(path,true,55000);
+        if(data===null){
+            // Совместимость с версией API до появления поиска по одному ИНН.
+            ogrn=(await registration.catch(()=>null))?.data?.ogrn;
+            if(!ogrn)throw new Error('Серверу старой версии нужен ОГРН. Откройте ГИР БО по ИНН.');
+            data=await loadJSON(path+'/'+encodeURIComponent(ogrn),false,55000);
+            return validateFinance(data,inn,ogrn);
         }
-        try {
-            const data = await loadJSON(API_URL + '/api/finance/' + encodeURIComponent(inn) + '/' + encodeURIComponent(ogrn), false, 55000);
-            return {...result, finance: validateFinance(data, inn, ogrn)};
-        } catch (error) {
-            return {...result, finance: {status:'error', message: error?.message || 'Источник недоступен', reports:[]}};
-        }
+        if(['ok','no_reports'].includes(data?.status)&&!window.efManualData.validOGRN(data.ogrn))
+            throw new Error('ГИР БО не подтвердил ОГРН.');
+        return validateFinance(data,inn,ogrn);
     };
     function financeDescription(data) {
         if (!data) return 'Не проверено: требуется подтверждение ИНН и ОГРН юридического лица';
         return (statuses[data.status] || 'Не проверено') +
             (data.status === 'ok' ? ' (' + data.reports.map(r=>r.year).join(', ') + ')' : '');
     }
-    function metric(parent, label, value, suffix) {
+    function metric(parent, label, value, suffix, id) {
         const state = valid(value?.value) && Object.hasOwn(stateNames, value.status) ? value.status : 'unknown';
         const p = document.createElement('p');
+        p.dataset.autoMetric=id;
         checkText(p, 'strong', label + ': ');
         const amount = checkText(p, 'span', valid(value?.value) ? (suffix === '%' ? fmt.format(value.value) : value.value.toLocaleString('ru-RU',{maximumFractionDigits:6})) + suffix : 'Нет данных');
         amount.style.color = colors[state];
@@ -154,6 +152,8 @@
         checkText(parent,'summary','Финансы и имущество — '+(data?.status==='ok'?'проверено частично':financeDescription(data)));
         checkRow(parent,'Источник','ГИР БО ФНС');
         checkText(parent,'p',financeDescription(data));
+        if(data?.name)checkRow(parent,'Наименование по ГИР БО',data.name);
+        if(data?.ogrn)checkRow(parent,'ОГРН по ГИР БО',data.ogrn);
         if(data?.message) checkText(parent,'p',data.message);
         if(data?.fetchedAt) checkRow(parent,'Дата получения',dateTime(data.fetchedAt));
         if(typeof data?.cached==='boolean') checkRow(parent,'Режим получения',data.cached?'Временный серверный кеш':'Онлайн-запрос');
@@ -166,8 +166,8 @@
             checkRow(parent,'Выручка',money(latest.financialResult['2110'],latest));
             checkRow(parent,'Чистая прибыль / убыток',money(latest.financialResult['2400'],latest));
             checkText(parent,'h3','Критерии экономиста');
-            for(const [key,label,suffix] of metricList) metric(parent,label,latest.metrics?.[key],suffix);
-            metric(parent,'Изменение выручки к предыдущему году',data.revenueChange,'%');
+            for(const [key,label,suffix] of metricList) metric(parent,label,latest.metrics?.[key],suffix,key==='profitability'?'profit':key);
+            metric(parent,'Изменение выручки к предыдущему году',data.revenueChange,'%','revenue');
             checkText(parent,'small','Цвет показывает оценку отдельного показателя, не итоговую надёжность предприятия.');
             checkText(parent,'h3','Бухгалтерский баланс');
             table(parent,reports,balanceRows,'balance');
@@ -194,9 +194,9 @@
     }
     checkRender = function(inn,egrulResult,tax,egrulMessage,taxMessage,elapsed) {
         originalRender(inn,egrulResult,tax,egrulMessage,taxMessage,elapsed);
-        const data=inn.length===10 ? egrulResult?.finance : {status:'not_applicable',reports:[]};
+        const data = inn.length===10 ? egrulResult?.finance : {status:'not_applicable',reports:[]};
         directRow('Версия приложения',VERSION);
-        directRow('Частично проверено блоков',((egrulResult?.data?2:0)+(tax?1:0)+(data?.status==='ok'?1:0))+' из 9');
+        directRow('Частично проверено блоков',((egrulResult?.data?(['search','partial'].includes(egrulResult.data.mode)?1:2):0)+(tax?.record?1:0)+(data?.status==='ok'?1:0))+' из 9');
         const section=Array.from(checkPanel.children).find(e=>e.tagName==='DETAILS' && e.querySelector('summary')?.textContent.startsWith('Финансы и имущество — '));
         if(section) renderFinance(section,data);
         const row=directRow('Налоговая база',taxMessage);
@@ -212,14 +212,6 @@
             p.appendChild(document.createTextNode(data?.status==='ok' ? items.join(' ') : financeDescription(data)+'. '+items[0]));
             heading.after(p);
         }
-        // Сохраняем исходное число предупреждений и добавляем финансовые отклонения.
-        if(data?.status==='ok') {
-            const existing=Array.from(checkPanel.children).find(e=>e.tagName==='P' && e.firstElementChild?.textContent==='Выявлено обстоятельств для внимания: ');
-            const old=Number(existing?.textContent.split(': ').pop());
-            const flags=[...Object.values(data.reports[0].metrics || {}),data.revenueChange].filter(m=>['yellow','red'].includes(m?.status)).length;
-            if(existing && Number.isFinite(old)) directRow('Выявлено обстоятельств для внимания',old+flags);
-        }
-        // Невыявленные сведения не получают зелёный итоговый статус.
     };
     for(const p of document.querySelectorAll('.version, #settings p')) {
         if(/Версия(?: приложения)?:/.test(p.textContent)) p.textContent='Версия приложения: '+VERSION;

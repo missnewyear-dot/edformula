@@ -1,0 +1,43 @@
+/* Локальные стили подсказок и навигации по ручной проверке. */
+.ef-theme .eg-field {display:flow-root;position:relative;min-width:0;margin:6px 0;overflow-wrap:anywhere}
+.ef-theme .eg-field:has(>label[hidden]) {display:none}
+.ef-theme .eg-field .eg-question{margin-bottom:6px}
+.ef-theme .eg-field label,.ef-theme .eg-label {font-size:14px;line-height:1.55;color:#474460}
+.ef-theme .eg-field :is(input:not([type=checkbox]),textarea,select){display:block;width:100%;min-width:0;box-sizing:border-box;clear:both}
+.ef-theme .eg-field .eg-question,.ef-theme .eg-search-label .eg-question {float:right;margin:0 0 2px 6px;padding:0!important;width:26px;height:26px;min-height:26px;border-radius:50%;font-size:14px;line-height:1;border:1px solid #d5c9f1;background:#f2edfc;color:#563c98}
+.eg-search-label{grid-column:1/-1;display:flex;gap:7px;align-items:center;margin-bottom:-6px}
+.ef-theme .eg-search-label label{margin:0}
+.ef-theme .eg-field [data-origin]{background:#edf6fb;border:1px solid #b7d8e6;color:#18445b}
+.ef-theme .eg-auto{display:block;color:#235a72;font-size:12px;margin:-3px 0 6px}
+.ef-theme .eg-manual,.ef-theme .eg-docs>details,.ef-theme .ef-manual-box{padding:12px;border:1px solid #ded5f2;background:#faf8ff;border-radius:10px;margin:12px 0}
+.ef-theme .eg-help{background:white;color:#282641;border:1px solid #ded4f1;border-radius:16px;box-shadow:0 12px 50px #23143e36;padding:22px;max-width:min(500px,92vw);width:100%;max-height:88dvh;box-sizing:border-box;overflow:auto;overflow-wrap:anywhere;font-size:15px;line-height:1.5}
+.eg-help::backdrop{background:#25164362}
+.ef-theme .eg-help h3{margin:0 0 6px;color:#422875}
+.eg-links,.eg-head,.eg-unit{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.eg-links a{color:#563997;text-decoration:underline;text-underline-offset:3px}
+.eg-help ol{padding-left:22px;margin:12px 0}
+.eg-help li{margin:6px 0}
+.eg-example{padding:10px 12px;background:#f4f0fb;border-radius:9px;margin:12px 0;color:#422875}
+.eg-request small{display:block}
+.ef-theme .eg-help .eg-copy,.ef-theme .eg-next,.ef-theme .ef-hero-ids .eg-copy{width:auto;margin:2px 0;min-height:32px;font-size:13px;padding:5px 10px}
+.eg-unit{justify-content:space-between;margin-top:8px}
+.eg-unit small,.eg-badge{font-size:12px;border-radius:6px;background:#f0ecfc;padding:4px 7px;color:#51368a;display:inline-block;margin:2px 5px 2px 0}
+.eg-unit [data-state=done],.eg-badge[data-state=done]{color:#145871;background:#e8f5fb}
+.eg-unit [data-state=unavailable],.eg-badge[data-state=unavailable]{color:#824507;background:#fff2dc}
+.ef-theme .eg-bar{padding:12px 16px;margin:0 0 14px;background:white;border-radius:12px;border:1px solid #d8cdec;box-sizing:border-box}
+.eg-head{justify-content:space-between}
+.eg-meter{flex:1 1 190px;font-size:14px;color:#4f358c}
+.eg-meter progress{display:block;width:100%;margin-top:5px;accent-color:#6747ad;height:10px}
+.ef-theme .eg-bar details{border:0;background:none;margin:6px 0 0;padding:0;font-size:13px}
+.ef-theme .eg-bar summary{cursor:pointer;color:#593998;font-weight:600}
+.eg-remaining{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:5px;margin:10px 0;max-height:270px;overflow:auto}
+.ef-theme .eg-remaining button{margin:0;text-align:left;font-size:13px;padding:7px 10px}
+.ef-theme .eg-head button{font-size:13px;min-height:36px;margin:0;padding:8px 12px}
+.ef-theme .ef-manual-box .eg-reuse{width:auto;margin:6px 0;padding:7px 10px;font-size:13px;min-height:34px}
+.ef-theme details.eg-optional{font-size:14px;color:#523994}
+.ef-theme .eg-question{touch-action:manipulation}
+.ef-theme .eg-unit .eg-next{font-size:13px;padding:4px 10px;min-height:32px}
+.eg-bar [hidden],.eg-unit [hidden],.eg-reuse[hidden]{display:none!important}
+.ef-theme .eg-copy-value{display:block;width:100%}
+.ef-theme .ef-hero-ids{align-items:center}
+@media(max-width:620px){.ef-theme .eg-manual,.ef-theme .eg-docs>details{padding:8px}.ef-theme .eg-help{padding:16px}.ef-theme .eg-question{min-width:26px}.ef-theme .eg-head button{width:100%}}

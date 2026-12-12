@@ -1,11 +1,11 @@
 
 // ==================================================
 // ЕДИНАЯ ФОРМУЛА
-// Версия 0.6
+// Версия 0.14.8
 // Онлайн-ЕГРЮЛ + налоговая база ФНС
 // ==================================================
 
-const APP_VERSION = "0.6";
+const APP_VERSION = "0.14.8";
 const API_URL = "https://edformula.onrender.com";
 const UNKNOWN = "Не проверено";
 
@@ -351,6 +351,7 @@ async function loadJSON(
             );
         }
 
+        if(error instanceof TypeError)throw new Error('Нет связи с источником. Проверьте сеть или откройте реестр вручную.');
         throw error;
 
     } finally {
@@ -424,6 +425,7 @@ async function findFNSCompany(inn) {
 
     return {
         manifest,
+        localArchive: manifest.localArchive===true || database.localArchive===true,
         record,
         totals: record
             ? checkDebtTotals(record)
@@ -495,8 +497,8 @@ function validateEgrulData(data, inn) {
         typeof data.name !== "string" ||
         !data.name.trim() ||
         !/^\d{13}$/.test(data.ogrn) ||
-        typeof data.statementDate !== "string" ||
-        !parseDate(data.statementDate) ||
+        !window.efManualData.validOGRN(data.ogrn) ||
+        (data.mode !== 'search' && (typeof data.statementDate !== 'string' || !parseDate(data.statementDate))) ||
         !Array.isArray(data.participants)
     ) {
         throw new Error(
@@ -538,8 +540,9 @@ async function findEGRULCompany(inn) {
 
         if (
             response.status !== "success" ||
-            response.company?.pdfReceived !== true ||
-            response.company?.mode !== "online"
+            (response.company?.mode === 'search'
+                ? response.company.pdfReceived !== false
+                : response.company?.pdfReceived !== true || !['online','partial'].includes(response.company.mode))
         ) {
             throw new Error(
                 response.message ||
@@ -554,9 +557,8 @@ async function findEGRULCompany(inn) {
 
         return {
             data,
-            mode: response.cached === true
-                ? "cache"
-                : "online",
+            mode: ['search','partial'].includes(data.mode) ? data.mode : response.cached ? 'cache' : 'online',
+            cached:response.cached===true,
             sourceElapsed: response.sourceElapsedSeconds
         };
 
@@ -570,14 +572,14 @@ async function findEGRULCompany(inn) {
     const saved = await loadJSON(
         "./data/egrul/" + inn + ".json",
         true
-    );
+    ).catch(()=>null);
 
-    if (!saved) {
+    if (saved == null) {
 
         throw new Error(
             "Онлайн-ЕГРЮЛ недоступен: " +
-            onlineError +
-            ". Сохраненная выписка отсутствует."
+            onlineError.replace(/\.$/,'') +
+            ". Резервная выписка не получена."
         );
     }
 
@@ -731,6 +733,8 @@ function ownershipData(data) {
         Math.abs(shareSum - 100) < 0.000001 &&
         nominalSum !== null &&
         hasNumber(data.capitalRub) &&
+        Number(data.capitalRub)>0 &&
+        owners.every(p=>Number(p.sharePercent)>0&&Math.abs(Number(p.nominalRub)-Number(data.capitalRub)*Number(p.sharePercent)/100)<=.005+Number.EPSILON*Number(data.capitalRub)) &&
         Math.abs(
             nominalSum - Number(data.capitalRub)
         ) < 0.005
@@ -1062,6 +1066,10 @@ function renderTaxDetails(parent, tax) {
 // 17. РЕЖИМ ПОЛУЧЕНИЯ ЕГРЮЛ
 
 function egrulDescription(result) {
+    if (['search','partial'].includes(result.mode)) {
+        const scope=result.mode==='search'?'ФНС подтвердила реквизиты в поиске по ИНН. Выписка не подтверждена.':'Выписка разобрана частично.';
+        return [scope,result.data.partialReason,result.cached?'Использован временный кеш.':''].filter(Boolean).join(' ');
+    }
 
     if (result.mode === "online") {
 
@@ -1082,7 +1090,7 @@ function egrulDescription(result) {
 
     return (
         "Онлайн-запрос не выполнен: " +
-        result.onlineError +
+        result.onlineError.replace(/\.$/,'') +
         ". Использована сохраненная выписка " +
         "от " + result.data.statementDate + "."
     );
@@ -1102,7 +1110,7 @@ function checkRender(
 
     const egrul = egrulResult?.data ?? null;
 
-    const ownership = egrul
+    const ownership = egrul && !['search','partial'].includes(egrul.mode)
         ? ownershipData(egrul)
         : null;
 
@@ -1116,6 +1124,7 @@ function checkRender(
         "h3",
         egrul?.name ||
         tax?.record?.name ||
+        egrulResult?.finance?.name ||
         "Наименование не установлено"
     );
 
@@ -1180,6 +1189,8 @@ function checkRender(
     if (egrul) {
 
         const modes = {
+            partial: "Регистрационные разделы выписки",
+            search: "Реквизиты из поиска ФНС",
             online: "Онлайн-запрос в ФНС",
             cache: "Временный серверный кеш",
             saved: "Сохраненная выписка"
@@ -1194,7 +1205,7 @@ function checkRender(
         checkRow(
             checkPanel,
             "Дата выписки ЕГРЮЛ",
-            egrul.statementDate
+            egrul.statementDate || "Не подтверждена"
         );
 
         if (egrul.retrievedAt) {
@@ -1282,7 +1293,7 @@ function checkRender(
                 : "не проверено",
 
         founders:
-            egrul
+            ownership
                 ? "проверено частично"
                 : "не проверено",
 
@@ -1393,7 +1404,8 @@ function checkRender(
         "Предварительное заключение"
     );
 
-    let signals = 0;
+    const automatic = checkPanel.efAutomatic = [];
+    const registry = "ЕГРЮЛ · " + (egrul?.statementDate || "дата не указана");
 
     if (
         egrul &&
@@ -1401,7 +1413,9 @@ function checkRender(
         Number(egrul.capitalRub) <= 10000
     ) {
 
-        signals++;
+        automatic.push({target:"capital",title:"Уставный капитал",actual:formatRub(egrul.capitalRub),
+            rule:"При сумме до 10 000 ₽ включительно требуется уточнение.",source:registry,
+            action:"Сверьте внесение капитала и достаточность ресурсов под договор."});
 
         checkText(
             checkPanel,
@@ -1414,7 +1428,9 @@ function checkRender(
 
     if (tax?.record && tax.totals.total > 0) {
 
-        signals++;
+        automatic.push({target:"tax",title:"Задолженность в выгрузке ФНС",actual:checkAmount(tax.totals.total),
+            rule:"При наличии долга нужно актуальное подтверждение.",source:"ФНС · срез на " + tax.manifest.asOf,
+            action:"Запросите свежую справку и подтверждение погашения."});
 
         checkText(
             checkPanel,
@@ -1427,23 +1443,28 @@ function checkRender(
         );
     }
 
+    checkPanel.efSharesCheck = ownership?.reconciled ? {
+        target:"ownersForm",kind:"info",title:"Сверка долей по выписке",
+        actual:"Доли — 100%. Номиналы — "+formatRub(ownership.nominalSum)+". Капитал совпадает.",
+        rule:"Сумма долей 100%, номиналы соответствуют долям и капиталу.",source:registry,
+        action:"Отдельно проверьте участников и конечных бенефициаров."
+    } : null;
     if (ownership && !ownership.reconciled) {
 
-        signals++;
+        const missing = ownership.shareSum === null || ownership.nominalSum === null || !hasNumber(egrul.capitalRub);
+        automatic.push({target:"ownersForm",kind:missing?"missing":"warning",title:"Сверка долей по выписке",
+            actual:"Участников в выписке — " + ownership.owners.length + ". Доли — " + (ownership.shareSum === null ? "нет полных данных" : formatPercent(ownership.shareSum)) +
+                ". Номиналы — " + (ownership.nominalSum === null ? "нет полных данных" : formatRub(ownership.nominalSum)) + ". Капитал — " + formatRub(egrul.capitalRub),
+            rule:"Сумма долей 100%, номиналы соответствуют долям и капиталу.",source:registry,
+            action:"Сверьте каждого участника с полной выпиской и документами."});
 
         checkText(
             checkPanel,
             "p",
             "Требуется дополнительная проверка " +
-            "состава участников и распределения долей."
+            "состава участников, долей и соответствия каждого номинала капиталу."
         );
     }
-
-    checkRow(
-        checkPanel,
-        "Выявлено обстоятельств для внимания",
-        signals
-    );
 
     if (!egrul) {
 
@@ -1512,128 +1533,86 @@ async function checkCompany() {
 
     const inn = checkInput.value.trim();
 
+    // Для ИП предыдущая карточка и отступы сводки не нужны.
+    checkPanel.classList.remove('ef-dashboard','ef-show-meta');
     checkPanel.replaceChildren();
     checkPanel.hidden = true;
 
     if (!validateINN(inn)) {
 
         checkResult.textContent =
-            "Ошибка: проверьте правильность ИНН.";
+            "Проверьте цифры ИНН. Для организации требуется 10 цифр, для памятки ИП — 12.";
 
         return;
     }
 
     if (inn.length !== 10) {
 
-        checkResult.textContent =
-            "Контрольные цифры ИНН верны.";
-
-        checkRender(
-            inn,
-            null,
-            null,
-            "Проверка ИП пока не подключена.",
-            "Налоговая база предназначена " +
-            "для юридических лиц.",
-            (performance.now() - started) / 1000
-        );
-
+        checkResult.textContent = "ИП • ручная проверка без рейтинга";
+        checkPanel.hidden=false;
+        checkText(checkPanel,'h2','Памятка для ИП • '+inn);
+        checkText(checkPanel,'p','1. Получите выписку ЕГРИП. Сверьте ИНН, ОГРНИП, действующий статус, дату и вид деятельности.');
+        checkLink(checkPanel,'https://egrul.nalog.ru/','Открыть ЕГРИП');
+        checkText(checkPanel,'p','2. Сверьте полномочия подписанта, доверенность, необходимые лицензии и допуски. Проверьте дела, банкротство, исполнительные производства и ограничения счетов.');
+        for(const [url,name] of [['https://kad.arbitr.ru/','КАД Арбитр'],['https://fedresurs.ru/','Федресурс'],['https://fssp.gov.ru/iss/ip/','ФССП'],['https://service.nalog.ru/bi.do','БАНКИНФОРМ']])checkLink(checkPanel,url,name);
+        checkText(checkPanel,'p','3. Запросите применимые сведения об обязательствах и ресурсах. Запишите источники, дату и вывод отдельно. Отчёт и история юридических лиц здесь не формируются.');
         return;
     }
 
     button.disabled = true;
 
-    checkResult.textContent =
-        "Получаем свежую выписку ЕГРЮЛ " +
-        "и проверяем налоговую задолженность…";
-
-    // Показываем время выполнения запроса
-
-    const timer = setInterval(() => {
-
-        if (run !== checkRun) {
-            return;
-        }
-
-        const seconds = Math.floor(
-            (performance.now() - started) / 1000
-        );
-
-        checkResult.textContent =
-            "Выполняется проверка контрагента. " +
-            "Прошло " + seconds + " сек." +
-            (
-                seconds >= 30
-                    ? " Сервер или ФНС отвечают медленно."
-                    : ""
-            );
-
-    }, 1000);
+    const progress=[];
+    function showProgress(){
+        if(run!==checkRun)return;
+        checkResult.textContent='Поиск · '+Math.floor((performance.now()-started)/1000)+' с. '+progress.join(' · ');
+    }
+    showProgress();
+    const timer=setInterval(showProgress,1000);
 
     try {
 
-        // Запрашиваем оба источника одновременно
-
-        const results = await Promise.allSettled([
-
-            findEGRULCompany(inn),
-
-            findFNSCompany(inn)
-
+        // Запускаем четыре независимых поиска. Асинхронный ответ от прежнего ИНН
+        // не должен ни менять карточку, ни попадать в текущую сводку.
+        const request=(label,fn)=>Promise.resolve().then(fn).then(data=>{
+            if(run===checkRun){
+                progress.push(label+(data?.mode==='saved'?' · резервная копия':data?.data?.name?' · '+data.data.name+', ОГРН '+data.data.ogrn:
+                    data?.status==='not_found'||data?.record===null?' · записи нет':
+                    data?.status==='ok'&&Number.isInteger(data.count)?' · '+data.count+' чел.':
+                    data?.status==='ok'&&data.reports?.length?' · отчётность за '+data.reports[0].year+' г.':
+                    data?.record?.name?' · '+checkAmount(data.totals.total)+' на '+data.manifest.asOf:' · ответ получен'));
+                showProgress();
+            }
+            return data;
+        },error=>{
+            if(run===checkRun){progress.push(label+' · нет ответа');showProgress();}
+            throw error;
+        });
+        const registration=request('ЕГРЮЛ',()=>findEGRULCompany(inn));
+        const [registry,debt,financial,workers]=await Promise.allSettled([
+            registration,
+            request('Долги',()=>findFNSCompany(inn)),
+            request('ГИР БО',()=>window.efLookupFinance(inn,registration)),
+            request('Штат',()=>window.efLookupStaff(inn))
         ]);
-
-        if (run !== checkRun) {
-            return;
+        if(run!==checkRun)return;
+        const unavailable=r=>({status:'error',message:r.reason?.message||'Источник недоступен',reports:[]});
+        const egrul=registry.status==='fulfilled'?registry.value:{data:null,mode:'error',onlineError:unavailable(registry).message};
+        const tax=debt.status==='fulfilled'?debt.value:null;
+        const finance=financial.status==='fulfilled'?financial.value:unavailable(financial);
+        egrul.staff=workers.status==='fulfilled'?workers.value:unavailable(workers);
+        egrul.finance=finance;
+        if(egrul.data&&finance.ogrn&&finance.ogrn!==egrul.data.ogrn){
+            egrul.finance={status:'unverified',message:'ОГРН в ЕГРЮЛ и ГИР БО различаются. Финансовые показатели исключены до сверки.',reports:[]};
         }
-
-        const egrulResponse = results[0];
-        const taxResponse = results[1];
-
-        const egrul =
-            egrulResponse.status === "fulfilled"
-                ? egrulResponse.value
-                : null;
-
-        const tax =
-            taxResponse.status === "fulfilled"
-                ? taxResponse.value
-                : null;
-
-        const egrulMessage = egrul
-
-            ? egrulDescription(egrul)
-
-            : "Не удалось получить ЕГРЮЛ: " +
-              (
-                  egrulResponse.reason?.message ||
-                  "Источник недоступен"
-              );
-
-        let taxMessage;
-
-        if (taxResponse.status === "rejected") {
-
-            taxMessage =
-                "Ошибка получения налоговой базы: " +
-                taxResponse.reason.message;
-
-        } else if (tax?.record) {
-
-            taxMessage =
-                "Организация найдена в выгрузке ФНС.";
-
-        } else {
-
-            taxMessage =
-                "Запись в выгрузке задолженности " +
-                "не найдена. Отсутствие задолженности " +
-                "не подтверждено.";
-        }
-
-        checkResult.textContent =
-            egrul && tax
-                ? "Автоматический поиск завершен."
-                : "Поиск завершен. Часть сведений недоступна.";
+        const egrulMessage=egrul.data?egrulDescription(egrul):egrul.onlineError;
+        const taxMessage=tax?(tax.localArchive?'Использован локальный архив ФНС. ':'')+(tax.record?'Организация найдена в выгрузке ФНС.':
+            'Запись в выгрузке задолженности не найдена. Отсутствие задолженности не подтверждено.'):
+            'Не получена выгрузка ФНС: '+unavailable(debt).message;
+        egrul.taxError=tax?null:taxMessage;
+        const confirmed=[!!egrul.data&&egrul.mode!=='saved',!!tax?.record,egrul.staff.status==='ok',egrul.finance.status==='ok'].filter(Boolean).length;
+        checkResult.textContent=confirmed?
+            'Источников с данными: '+confirmed+' из 4. '+(confirmed===4?'Сверьте реквизиты и даты.':'Подробности и ссылки для сверки — в карточке.'):
+            'Автоматически подтвердить сведения не удалось. Проверьте ИНН и источники в карточке.';
 
         checkRender(
             inn,

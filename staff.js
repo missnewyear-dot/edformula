@@ -1,13 +1,11 @@
 /* Единая формула 0.8 — численность работников и дополнительные критерии. */
 (() => {
     'use strict';
-    const VERSION = '0.8';
+    const VERSION = APP_VERSION;
     const SOURCE = 'https://www.nalog.gov.ru/opendata/7707329152-sshr2019/';
     if (typeof findFNSCompany !== 'function' || typeof checkRender !== 'function' ||
         typeof loadJSON !== 'function' || typeof checkPanel === 'undefined') return;
-    const previousLookup = findFNSCompany;
     const previousRender = checkRender;
-    let last = null;
     const isCount = n => Number.isSafeInteger(n) && n >= 0;
     const isObject = x => x && typeof x === 'object' && !Array.isArray(x);
 
@@ -26,22 +24,14 @@
             !isCount(data.count) || data.count !== Object.keys(data.records).length) {
             throw new Error('Структура или версия базы численности не подтверждена');
         }
-        if (!Object.hasOwn(data.records, inn)) return {status:'not_found',manifest};
+        const localArchive=manifest.localArchive===true||data.localArchive===true;
+        if (!Object.hasOwn(data.records, inn)) return {status:'not_found',manifest,localArchive};
         const count = data.records[inn];
         if (!isCount(count)) throw new Error('Некорректное значение численности');
-        return {status:'ok',count,manifest};
+        return {status:'ok',count,manifest,localArchive};
     }
 
-    // Численность ищется независимо от ЕГРЮЛ и налоговой задолженности.
-    findFNSCompany = async function(inn) {
-        const run = checkRun;
-        const [tax,staff] = await Promise.allSettled([previousLookup(inn),lookup(inn)]);
-        if (run === checkRun) last = {run,inn,data:staff.status === 'fulfilled' ? staff.value : {
-            status:'error',message:staff.reason?.message || 'Источник недоступен'
-        }};
-        if (tax.status === 'rejected') throw tax.reason;
-        return tax.value;
-    };
+    window.efLookupStaff=lookup;
     function section(prefix) {
         return Array.from(checkPanel.children).find(e=>e.tagName==='DETAILS' &&
             e.querySelector('summary')?.textContent.startsWith(prefix));
@@ -82,13 +72,14 @@
         previousRender(inn,egrulResult,tax,egrulMessage,taxMessage,elapsed);
         setRow('Версия приложения',VERSION);
         if(inn.length!==10) return;
-        const staff=last?.run===checkRun && last.inn===inn ? last.data : null;
+        const staff=egrulResult?.staff;
         const financial=section('Финансы и имущество');
         if(financial) {
             const panel=document.createElement('div');
             checkDivider(panel);
             checkText(panel,'h3','Трудовые ресурсы');
             checkRow(panel,'Среднесписочная численность',description(staff));
+            if(staff?.localArchive)checkRow(panel,'Получение','Использован локальный архив ФНС');
             if(staff?.manifest) {
                 checkRow(panel,'Отчётный год',staff.manifest.year);
                 checkRow(panel,'Дата состояния сведений',staff.manifest.asOf);
@@ -117,12 +108,19 @@
         const company=egrulResult?.data;
         const years=age(company);
         const registration=section('Регистрационные сведения');
-        let flags=staff?.status==='ok' && staff.count===0 ? 1 : 0;
+        if(staff?.status==='ok'&&staff.count===0)checkPanel.efAutomatic.push({
+            target:'staff',title:'Среднесписочная численность',actual:'0 чел.',source:'ФНС · '+staff.manifest.asOf,
+            rule:'При нулевой численности нужна проверка ресурсов.',action:'Запросите годовой РСВ и уточните состав исполнителей.'});
         const notes=[staffNote(staff)];
+        checkPanel.efAgeCheck=years!==null&&years>=3?{
+            kind:'info',target:'age',actual:'От 3 лет · зарегистрирована '+company.registrationDate,
+            source:'ЕГРЮЛ · '+company.statementDate,rule:'Ориентир юриста — от трёх лет.',
+            action:'Подтвердите дату и опыт по договору.'}:null;
         if(registration && years!==null) {
             checkRow(registration,'Возраст по критерию юриста',years<3?'Менее 3 лет — требуется дополнительная проверка':'3 года и более — соответствует ориентиру');
             if(years<3) {
-                flags++;
+                checkPanel.efAutomatic.push({target:'age',title:'Возраст организации',actual:'Менее 3 лет · регистрация '+company.registrationDate,
+                    source:'ЕГРЮЛ',rule:'Ориентир юриста — от трёх лет.',action:'Уточните опыт выполнения аналогичных договоров.'});
                 notes.push('Организация зарегистрирована менее трёх лет назад. Уточнить опыт выполнения аналогичных договоров, ресурсы и историю деятельности.');
             }
         }
@@ -143,11 +141,7 @@
             p.appendChild(document.createTextNode(notes.join(' ')));
             heading.after(p);
         }
-        if(flags) {
-            const p=directRow('Выявлено обстоятельств для внимания');
-            const value=Number(p?.textContent.split(': ').pop());
-            if(p && Number.isFinite(value)) setRow('Выявлено обстоятельств для внимания',value+flags);
-        }
+
     };
     for(const p of document.querySelectorAll('.version, #settings p')) {
         if(/Версия(?: приложения)?:/.test(p.textContent)) p.textContent='Версия приложения: '+VERSION;
