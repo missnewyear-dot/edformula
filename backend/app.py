@@ -9,7 +9,7 @@ from girbo import get_company_finance, GirboError
 
 app = Flask(__name__)
 app.json.ensure_ascii = False
-VERSION = '0.7-api'
+VERSION = '0.9-api'
 ALLOWED_ORIGIN = 'https://missnewyear-dot.github.io'
 TEST_INN = '7716586011'
 TEST_OGRN = '1077760000735'
@@ -43,7 +43,7 @@ def home():
                     'status': 'online', 'health': '/health',
                     'egrulTest': '/test-egrul', 'egrulApi': '/api/egrul/{inn}',
                     'financeTest': '/test-girbo',
-                    'financeApi': '/api/finance/{inn}/{ogrn}'})
+                    'financeApi': '/api/finance/{inn}/{ogrn}', 'financeByInn': '/api/finance/{inn}'})
 
 @app.get('/health')
 def health():
@@ -85,6 +85,8 @@ def guarded_lookup(source, key, loader, expected_error):
         try:
             result = loader()
             result['sourceElapsedSeconds'] = round(time.monotonic() - started, 2)
+            if result.get('company', {}).get('mode') == 'search':
+                result['partial'] = True
             status = 200
         except expected_error as error:
             result = {'status': 'error', 'message': str(error)}
@@ -94,7 +96,7 @@ def guarded_lookup(source, key, loader, expected_error):
             result = {'status': 'error', 'message': 'Не удалось получить или обработать сведения ФНС'}
             status = 502
         with state.lock:
-            state.cache[key] = {'expires': time.monotonic() + (CACHE_TTL if status == 200 else ERROR_TTL),
+            state.cache[key] = {'expires': time.monotonic() + (CACHE_TTL if status == 200 and not result.get('partial') else ERROR_TTL),
                                 'data': result, 'status': status}
             state.cache.move_to_end(key)
             while len(state.cache) > MAX_CACHE_SIZE:
@@ -113,18 +115,20 @@ def lookup_company(inn):
         data = get_company(inn)
         if data.get('inn') != inn:
             raise EgrulError('ИНН полученной выписки не совпадает')
-        if data.get('pdfReceived') is not True:
+        if not valid_ogrn(data.get('ogrn') or '') or not data.get('name'):
+            raise EgrulError('Не подтверждены реквизиты организации')
+        if data.get('mode') != 'search' and data.get('pdfReceived') is not True:
             raise EgrulError('Получение выписки не подтверждено')
         return {'status': 'success', 'company': data}
     return guarded_lookup('egrul', inn, load, EgrulError)
 
-def lookup_finance(inn, ogrn):
-    inn, ogrn = inn.strip(), ogrn.strip()
-    if not validate_inn(inn) or not valid_ogrn(ogrn):
+def lookup_finance(inn, ogrn=None):
+    inn = inn.strip()
+    if not validate_inn(inn) or (ogrn is not None and not valid_ogrn(ogrn)):
         return error_response('Некорректный ИНН или ОГРН юридического лица', 400)
     def load():
         data = get_company_finance(inn, ogrn)
-        if data.get('inn') != inn or data.get('ogrn') != ogrn:
+        if data.get('inn') != inn or (ogrn is not None and data.get('ogrn') != ogrn):
             raise GirboError('ИНН или ОГРН ответа ГИР БО не совпадает')
         if data.get('status') not in ('ok', 'not_found', 'unverified', 'no_reports'):
             raise GirboError('Неизвестный статус ответа ГИР БО')
@@ -139,8 +143,9 @@ def egrul_api(inn):
 def test_egrul():
     return lookup_company(TEST_INN)
 
+@app.get('/api/finance/<inn>')
 @app.get('/api/finance/<inn>/<ogrn>')
-def finance_api(inn, ogrn):
+def finance_api(inn, ogrn=None):
     return lookup_finance(inn, ogrn)
 
 @app.get('/test-girbo')

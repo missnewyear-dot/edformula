@@ -5,12 +5,14 @@ import time
 import urllib.request
 import urllib.parse
 import http.cookiejar
+import http.client
 
 from io import BytesIO
 from decimal import Decimal
 from datetime import datetime, timezone
 
 import pdfplumber
+from company_profile import search_profile, statement_profile
 
 
 BASE = "https://egrul.nalog.ru"
@@ -85,12 +87,11 @@ def parse_statement(pdf_bytes, metadata):
         if not pdf.pages:
             raise EgrulError("Выписка не содержит страниц")
 
-        if len(pdf.pages) > 80:
-            raise EgrulError(
-                "Выписка слишком большая для прототипа"
-            )
-
         page_count = len(pdf.pages)
+        # Для объёмных выписок читаем только регистрационный блок.
+        # Нельзя объявлять распознанными участников и незавершённые разделы.
+        partial = page_count > 80
+        pages = pdf.pages[:5] if partial else pdf.pages
 
         first = pdf.pages[0].extract_text() or ""
 
@@ -113,7 +114,7 @@ def parse_statement(pdf_bytes, metadata):
 
         # Читаем таблицы на каждой странице
 
-        for page in pdf.pages:
+        for page in pages:
 
             for table in page.extract_tables():
 
@@ -160,6 +161,9 @@ def parse_statement(pdf_bytes, metadata):
 
             page.close()
 
+    if partial and sections:
+        # Последний раздел мог продолжаться на шестой странице.
+        sections.pop()
     # Контролируем последовательность строк
 
     if (
@@ -263,7 +267,7 @@ def parse_statement(pdf_bytes, metadata):
     # 5. УЧРЕДИТЕЛИ И УЧАСТНИКИ
     # ==================================================
 
-    owners = section(
+    owners = [] if partial else section(
         "Сведения об участниках / учредителях"
     )
 
@@ -398,6 +402,7 @@ def parse_statement(pdf_bytes, metadata):
     return {
 
         "source": "ЕГРЮЛ / ФНС России",
+        "profile": statement_profile(sections, pdf_bytes, partial),
 
         "sourceUrl": BASE,
 
@@ -419,7 +424,7 @@ def parse_statement(pdf_bytes, metadata):
         "registrationDate": one(
             registration,
             "Дата регистрации"
-        ),
+        ) or one(registration, "Дата регистрации до 1 июля 2002 года"),
 
         "address": one(
             section(
@@ -464,7 +469,10 @@ def parse_statement(pdf_bytes, metadata):
 
         "parsedRows": len(row_numbers),
 
-        "mode": "online"
+        "mode": "partial" if partial else "online",
+        "pagesRead": len(pages),
+        "partialReason": (f"Распознаны регистрационные разделы первых {len(pages)} из {page_count} страниц. "
+                          "Сверьте участников, деятельность и остальные разделы по полной выписке." if partial else None)
 
     }
 
@@ -478,65 +486,54 @@ def get_company(inn):
     if not validate_inn(inn):
         raise EgrulError("Некорректный ИНН")
 
-    cookies = http.cookiejar.CookieJar()
-
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPCookieProcessor(cookies)
-    )
-
-    deadline = time.monotonic() + 65
+    # Один TLS-сеанс для последовательных шагов ФНС, cookies только в памяти.
+    jar = http.cookiejar.CookieJar()
+    deadline = time.monotonic() + 55
+    client = http.client.HTTPSConnection('egrul.nalog.ru', timeout=9)
 
     def request(path, data=None, ajax=True):
-
-        remaining = deadline - time.monotonic()
-
-        if remaining <= 0:
-            raise EgrulError(
-                "Истекло время ожидания ФНС"
-            )
-
-        headers = {
-            "User-Agent": "Edformula-Prototype/0.6",
-            "Referer": BASE + "/index.html",
-            "Accept": "*/*"
-        }
-
+        headers = {"User-Agent": "Edformula-Prototype/0.14.4",
+                   "Referer": BASE + "/index.html", "Accept": "*/*"}
         if ajax:
-
-            headers["X-Requested-With"] = (
-                "XMLHttpRequest"
-            )
-
+            headers["X-Requested-With"] = "XMLHttpRequest"
         if data is not None:
-
-            data = urllib.parse.urlencode(
-                data
-            ).encode()
-
-            headers["Content-Type"] = (
-                "application/x-www-form-urlencoded"
-            )
-
-        req = urllib.request.Request(
-            BASE + path,
-            data=data,
-            headers=headers
-        )
-
-        with opener.open(
-            req,
-            timeout=min(10, remaining)
-        ) as response:
-
-            content = response.read(5000001)
-
-            if len(content) > 5000000:
-
-                raise EgrulError(
-                    "Превышен допустимый размер ответа"
-                )
-
-            return content
+            data = urllib.parse.urlencode(data).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        req = urllib.request.Request(BASE + path, data=data, headers=headers)
+        jar.add_cookie_header(req)
+        download = path.startswith('/vyp-download/')
+        limit = 5_000_000
+        # Один повтор безопасного чтения при обрыве, без повтора поискового POST.
+        for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise EgrulError("Истекло время ожидания ФНС")
+            client.timeout = min(18 if download or data is not None else 9, remaining)
+            if client.sock:
+                client.sock.settimeout(client.timeout)
+            try:
+                client.request(req.get_method(), req.selector, body=data, headers=dict(req.header_items()))
+                with client.getresponse() as response:
+                    jar.extract_cookies(response, req)
+                    if response.status != 200:
+                        raise EgrulError("ФНС: HTTP " + str(response.status))
+                    if response.length is not None and response.length > limit:
+                        raise EgrulError("Превышен допустимый размер ответа ФНС")
+                    buf = bytearray()
+                    while len(buf) <= limit:
+                        if time.monotonic() >= deadline:
+                            raise EgrulError("Истекло время ожидания ФНС")
+                        part = response.read1(min(65536, limit + 1 - len(buf)))
+                        if not part:
+                            if response.length:
+                                raise EgrulError("ФНС передала неполный ответ")
+                            return bytes(buf)
+                        buf.extend(part)
+                    raise EgrulError("Превышен допустимый размер ответа ФНС")
+            except (OSError, http.client.HTTPException) as error:
+                client.close()
+                if attempt or data is not None or download:
+                    raise EgrulError("Соединение с ФНС прервано") from error
 
     def get_json(path, data=None):
 
@@ -567,6 +564,13 @@ def get_company(inn):
 
         return result
 
+    try:
+        return _lookup(inn, request, get_json)
+    finally:
+        client.close()
+
+
+def _lookup(inn, request, get_json):
     # Открываем официальный сервис
 
     request("/index.html", ajax=False)
@@ -622,7 +626,7 @@ def get_company(inn):
 
     matches = [
         row for row in rows
-        if str(row.get("i", "")) == inn
+        if isinstance(row, dict) and str(row.get("i", "")) == inn
     ]
 
     if len(matches) != 1:
@@ -643,11 +647,34 @@ def get_company(inn):
             "Не получен корректный ОГРН"
         )
 
+    if int(ogrn[:12]) % 11 % 10 != int(ogrn[12]):
+        raise EgrulError("Контрольная цифра ОГРН не совпадает")
+    metadata = {"inn": inn, "ogrn": ogrn,
+                "retrievedAt": datetime.now(timezone.utc).isoformat()}
+    # Поисковая запись ФНС существует независимо от готовности PDF.
+    # Не используем её в качестве подтверждения статуса или состава участников.
+    raw_name = company.get('n') or company.get('c')
+    name = clean(raw_name) if isinstance(raw_name, str) else None
+    try:
+        result = _statement(company, request, get_json, metadata)
+        result["searchProfile"] = search_profile(company)
+        return result
+    except (EgrulError, ValueError, OSError, http.client.HTTPException) as exc:
+        if not name:
+            raise EgrulError("Не удалось подтвердить реквизиты ФНС") from exc
+        return {**metadata, "name": name, "searchProfile": search_profile(company), "source": "Поиск ЕГРЮЛ ФНС",
+                "sourceUrl": BASE, "participants": [], "sharesReconciled": False,
+                "status": None, "addressReliability": None, "mode": "search",
+                "statementDate": None, "pdfReceived": False,
+                "partialReason": str(exc) if isinstance(exc, EgrulError) else "PDF недоступен"}
+
+
+def _statement(company, request, get_json, metadata):
     # Запрашиваем PDF-выписку
 
     pdf_token = company.get("t")
 
-    if not pdf_token:
+    if not isinstance(pdf_token, str) or not pdf_token:
 
         raise EgrulError(
             "Не получен идентификатор выписки"
@@ -695,18 +722,6 @@ def get_company(inn):
         raise EgrulError(
             "Полученный документ не является PDF"
         )
-
-    metadata = {
-
-        "inn": inn,
-
-        "ogrn": ogrn,
-
-        "retrievedAt": datetime.now(
-            timezone.utc
-        ).isoformat()
-
-    }
 
     # Обрабатываем PDF сразу в памяти сервера
 

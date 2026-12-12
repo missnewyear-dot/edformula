@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from http.client import HTTPException
 
 BASE = 'https://bo.nalog.gov.ru'
 BALANCE = ('1110', '1150', '1170', '1200', '1230', '1240', '1250',
@@ -34,18 +35,23 @@ def num(value):
 
 def get_json(path, params=None):
     url = BASE + path + ('?' + urlencode(params) if params else '')
-    req = Request(url, headers={'User-Agent': 'Edformula-Prototype/0.7',
+    req = Request(url, headers={'User-Agent': 'Edformula-Prototype/0.14.4',
                                 'Accept': 'application/json', 'Referer': BASE + '/search'})
-    try:
-        with urlopen(req, timeout=20) as response:
-            data = response.read(10_000_001)
-            if len(data) > 10_000_000:
-                raise GirboError('Слишком большой ответ ГИР БО')
-            return json.loads(data)
-    except HTTPError as exc:
-        raise GirboError(f'ГИР БО: HTTP {exc.code}') from exc
-    except (URLError, TimeoutError, ValueError, OSError) as exc:
-        raise GirboError('ГИР БО недоступен или вернул неверный JSON') from exc
+    # Два GET максимум при сетевом сбое. HTTP-отказы не повторяем.
+    for attempt in range(2):
+        try:
+            with urlopen(req, timeout=10) as response:
+                data = response.read(10_000_001)
+                if len(data) > 10_000_000:
+                    raise GirboError('Слишком большой ответ ГИР БО')
+                return json.loads(data)
+        except HTTPError as exc:
+            raise GirboError(f'ГИР БО: HTTP {exc.code}') from exc
+        except ValueError as exc:
+            raise GirboError('Формат ответа ГИР БО не распознан.') from exc
+        except (URLError, OSError, HTTPException) as exc:
+            if attempt:
+                raise GirboError('Не удалось получить ответ от ГИР БО после повторного запроса.') from exc
 
 
 def rows(form, prefix, codes):
@@ -133,7 +139,11 @@ def parse_reports(raw, inn):
         if not b and not f:
             warnings.append(f'{year}: поддерживаемые формы отсутствуют')
             continue
-        r = {'year': year, 'reportId': rid, 'correctionVersion': latest,
+        # Адрес в отчётности относится к её периоду. Его тип из формы не выводим.
+        org = obj(c.get('bfoOrganizationInfo'))
+        r = {'organization': {k: clean(org[k]) for k in ('fullName','kpp','address','okved2')
+                              if isinstance(org.get(k), str)},
+             'year': year, 'reportId': rid, 'correctionVersion': latest,
              'datePresent': c.get('datePresent'), 'knd': knd, 'formType': form_type,
              'unit': 'thousand_rub' if form_type != 'unknown' and year >= 2020 else 'unknown',
              'unitBasis': 'report_format_not_pdf',
@@ -151,9 +161,9 @@ def parse_reports(raw, inn):
     return result, warnings
 
 
-def get_company_finance(inn, ogrn):
-    if not re.fullmatch(r'\d{10}', inn) or not re.fullmatch(r'\d{13}', ogrn):
-        raise GirboError('Необходимы ИНН и ОГРН юридического лица из ЕГРЮЛ')
+def get_company_finance(inn, ogrn=None):
+    if not re.fullmatch(r'[0-9]{10}', inn) or (ogrn is not None and not re.fullmatch(r'[0-9]{13}', ogrn)):
+        raise GirboError('Проверьте ИНН и ОГРН юридического лица')
     result = {'inn': inn, 'ogrn': ogrn, 'source': 'ГИР БО ФНС', 'sourceUrl': BASE + '/',
               'fetchedAt': datetime.now(timezone.utc).isoformat(), 'reports': [], 'warnings': []}
     search = get_json('/advanced-search/organizations/search', {'query': inn, 'page': 0, 'size': 20})
@@ -163,9 +173,17 @@ def get_company_finance(inn, ogrn):
         raise GirboError('Неизвестный формат поиска ГИР БО')
     if total == 0 and not content:
         return dict(result, status='not_found', message='Поиск ГИР БО не вернул организацию. Запросить отчетность у контрагента.')
-    matches = [r for r in content if clean(obj(r).get('inn')) == inn and clean(obj(r).get('ogrn')) == ogrn]
+    matches = [r for r in content if clean(obj(r).get('inn')) == inn
+               and (ogrn is None or clean(obj(r).get('ogrn')) == ogrn)]
     if len(matches) != 1 or total > len(content):
         return dict(result, status='unverified', message='Организация в ГИР БО не идентифицирована однозначно')
+    # При поиске по одному ИНН допустима только одна точная запись с корректным ОГРН.
+    number = clean(matches[0].get('ogrn'))
+    if not re.fullmatch(r'[0-9]{13}', number) or int(number[:12]) % 11 % 10 != int(number[-1]):
+        return dict(result, status='unverified', message='ГИР БО не подтвердил корректный ОГРН')
+    result.update(ogrn=number, name=clean(matches[0].get('fullName') or matches[0].get('shortName')))
+    result['profile'] = {k: clean(matches[0][k]) for k in ('shortName','region','city','settlement','okved2')
+                         if isinstance(matches[0].get(k), str)}
     oid = matches[0].get('id')
     if type(oid) is not int or oid <= 0:
         raise GirboError('Не получен ID организации ГИР БО')
