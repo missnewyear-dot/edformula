@@ -1,11 +1,11 @@
 
 // ==================================================
 // ЕДИНАЯ ФОРМУЛА
-// Версия 0.14.8
+// Версия 0.15.0
 // Онлайн-ЕГРЮЛ + налоговая база ФНС
 // ==================================================
 
-const APP_VERSION = "0.14.8";
+const APP_VERSION = "0.15.0";
 const API_URL = "https://edformula.onrender.com";
 const UNKNOWN = "Не проверено";
 
@@ -531,12 +531,18 @@ async function findEGRULCompany(inn) {
 
     try {
 
-        const response = await loadJSON(
-            API_URL + "/api/egrul/" +
-            encodeURIComponent(inn),
-            false,
-            110000
-        );
+        const path = API_URL + "/api/egrul/" + encodeURIComponent(inn);
+        const run = checkRun;
+        let response;
+        try {
+            response = await loadJSON(path, false, 110000);
+        } catch (error) {
+            // Один повтор только при явном обрыве связи ФНС, без повтора HTTP-отказов.
+            if (run !== checkRun || error.message !== "Соединение с ФНС прервано") throw error;
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            if (run !== checkRun) throw error;
+            response = await loadJSON(path, false, 110000);
+        }
 
         if (
             response.status !== "success" ||
@@ -1612,7 +1618,7 @@ async function checkCompany() {
         const confirmed=[!!egrul.data&&egrul.mode!=='saved',!!tax?.record,egrul.staff.status==='ok',egrul.finance.status==='ok'].filter(Boolean).length;
         checkResult.textContent=confirmed?
             'Источников с данными: '+confirmed+' из 4. '+(confirmed===4?'Сверьте реквизиты и даты.':'Подробности и ссылки для сверки — в карточке.'):
-            'Автоматически подтвердить сведения не удалось. Проверьте ИНН и источники в карточке.';
+            'Нет подтверждённых данных. Причины по каждому источнику указаны в карточке.';
 
         checkRender(
             inn,

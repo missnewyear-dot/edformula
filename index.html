@@ -70,8 +70,8 @@ summary {
 
 </style>
 
-<link rel="stylesheet" href="./manual-guide.css?v=148">
-<link rel="stylesheet" href="./profile.css?v=148">
+<link rel="stylesheet" href="./manual-guide.css?v=15010">
+<link rel="stylesheet" href="./profile.css?v=150">
 </head>
 
 <body>
@@ -118,7 +118,7 @@ summary {
     </button>
 
     <p class="version">
-        Версия приложения: 0.14.8
+        Версия приложения: 0.15.0
     </p>
 
 </section>
@@ -374,7 +374,7 @@ summary {
 <section id="settings" class="page">
 
     <h2>Методика и настройки</h2>
-    <p><a href="./logic.html" target="_blank" rel="noopener">Как определяется цвет и что проверить дальше ↗</a></p>
+    <p><a href="./logic.html" target="_blank" rel="noopener">Как определяется результат и что проверить дальше ↗</a></p>
 
     <details>
         <summary>Что проверяем</summary>
@@ -405,7 +405,7 @@ summary {
     <details>
         <summary>Информация о приложении</summary>
         <p>Название: Единая формула</p>
-        <p>Версия: 0.14.8</p>
+        <p>Версия: 0.15.0</p>
         <p>Режим: конкурсный прототип</p>
         <p>Платные API: не подключены</p>
     </details>
@@ -416,11 +416,12 @@ summary {
 <!-- ИНСТРУКЦИЯ -->
 
 <section id="help" class="page">
-    <h2>Проверка за три шага</h2>
+    <h2>Проверка за четыре шага</h2>
     <p><a href="./start.html" target="_blank" rel="noopener">Подробная инструкция</a> · <a href="./logic.html" target="_blank" rel="noopener">Как работает оценка</a></p>
     <ol>
         <li>Введите 10 цифр ИНН организации и нажмите «Автопроверка».</li>
-        <li>Сверьте название и ОГРН. Нажмите «К заключению». Выберите цвет и нажмите на стрелку рядом с проверкой. Для возврата нажмите «К заключению» в разделе. Серый — данных мало, жёлтый — нужна проверка, красный — высокий риск, зелёный — можно передать на согласование.</li>
+        <li>Сверьте реквизиты и предварительную рекомендацию. Нажмите «К ручной проверке». Заполните недостающее, подтвердите результаты в разделах.</li>
+        <li>Нажмите «К заключению». Выберите категорию и перейдите по стрелке к нужному пункту. Кнопка «К заключению» в разделе вернёт к результатам.</li>
         <li>Нажмите «Сохранить проверку». Снимок останется в истории этого браузера. Для отдельной копии выберите TXT или печать.</li>
     </ol>
     <button onclick="openPage('search')">Проверить организацию</button>
@@ -503,17 +504,17 @@ function openSource(url) {
 <!-- ПОДКЛЮЧЕНИЕ МОДУЛЯ ПРОВЕРКИ -->
 
 
-<script src="./check.js?v=148"></script>
-<script src="./finance.js?v=148"></script>
-<script src="./staff.js?v=148"></script>
-<script src="./manual-data.js?v=148"></script>
-<script src="./evidence.js?v=148"></script>
-<script src="./legal.js?v=148"></script>
-<script src="./risk-engine.js?v=148"></script>
-<script src="./manual-guide.js?v=148"></script>
-<script src="./report.js?v=148"></script>
-<script src="./profile.js?v=148"></script>
-<script src="./design.js?v=148"></script>
+<script src="./check.js?v=1501"></script>
+<script src="./finance.js?v=150"></script>
+<script src="./staff.js?v=15010"></script>
+<script src="./manual-data.js?v=150"></script>
+<script src="./evidence.js?v=150"></script>
+<script src="./legal.js?v=15010"></script>
+<script src="./risk-engine.js?v=150"></script>
+<script src="./manual-guide.js?v=15010"></script>
+<script src="./report.js?v=15010"></script>
+<script src="./profile.js?v=150"></script>
+<script src="./design.js?v=150"></script>
 <style>
 #ef-print {display:none}
 @media print {

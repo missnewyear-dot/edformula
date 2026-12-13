@@ -1,4 +1,4 @@
-/* Единая формула 0.14.8 — оформление ручного и автоматического режима. */
+/* Единая формула 0.15.0 — оформление ручного и автоматического режима. */
 (() => {
     'use strict';
     const VERSION=APP_VERSION;
@@ -218,7 +218,7 @@ body.ef-theme{margin:0;padding:24px 24px 40px 266px;background:var(--ef-bg);colo
         const side=skip(E('aside','ef-side'));side.setAttribute('aria-label','Документы и действия');
         const dc=add(side,'div','ef-side-card');let dh=add(dc,'h3');dh.append(icon('docs'),document.createTextNode('Чек-лист документов'));const preview=add(dc,'div','ef-doc-preview');const prog=add(dc,'div','ef-progress');const fill=add(prog,'span');const count=add(dc,'small','','');btn(dc,'Открыть все документы',()=>jump(docs,true));
         const ac=add(side,'div','ef-side-card ef-actions');let ah=add(ac,'h3');ah.append(icon('check'),document.createTextNode('Действия'));
-        const actions=original.filter(e=>e.tagName==='BUTTON'&&/^(Сохранить проверку|Скачать отч[её]т|Копировать отч[её]т|Печать)/.test(e.textContent));for(const b of actions){if(b.textContent==='Сохранить проверку')b.classList.add('ef-primary');ac.appendChild(b);}const msg=original.filter(e=>e.tagName==='P'&&e.dataset?.reportSkip==='1'&&e.getAttribute('aria-live')==='polite').pop();if(msg){msg.classList.add('ef-action-message');ac.appendChild(msg);}add(ac,'small','','Для PDF выберите «Сохранить как PDF» в окне печати. Для истории нажмите «Сохранить проверку» в карточке.');
+        const actions=original.filter(e=>e.tagName==='BUTTON'&&/^(Сохранить проверку|Скачать отч[её]т|Копировать отч[её]т|Печать)/.test(e.textContent));for(const b of actions){if(b.textContent==='Сохранить проверку')b.classList.add('ef-primary');ac.appendChild(b);}const msg=original.filter(e=>e.tagName==='P'&&e.dataset?.reportSkip==='1'&&e.getAttribute('aria-live')==='polite').pop();if(msg){msg.classList.add('ef-action-message');ac.appendChild(msg);}add(ac,'small','','Для PDF выберите «Сохранить как PDF» в окне печати. Для истории нажмите «Сохранить проверку» в заключении.');
         const topSave=add(main,'div','ef-save-top');
         const saveButton=actions.find(b=>b.textContent==='Сохранить проверку');
         if(saveButton){
@@ -227,21 +227,21 @@ body.ef-theme{margin:0;padding:24px 24px 40px 266px;background:var(--ef-bg);colo
                 link.href='#ef-decision';
                 link.onclick=event=>{event.preventDefault();rating.focus({preventScroll:true});jump(rating);};
             }
-            topSave.appendChild(saveButton);
-            const confirmation=add(topSave,'span','ef-action-message');
+            rating.appendChild(saveButton);
+            const confirmation=add(rating,'span','ef-action-message');
             confirmation.setAttribute('role','status');
             saveButton.addEventListener('click',()=>{confirmation.textContent=msg?.textContent||'';});
         }
         checkPanel.prepend(hero);hero.after(side);let anchor=side;if(rating){rating.classList.add('ef-rating');anchor.after(rating);anchor=rating;}
         const metrics=skip(E('div','ef-metrics'));metric(metrics,'staff','Численность',value('Среднесписочная численность')||'Не подтверждена','Данные ФНС',/^\d+ чел\./.test(value('Среднесписочная численность')||''));metric(metrics,'money','Уставный капитал',value('Уставный капитал')||'Нет данных','По выписке ЕГРЮЛ',company?.capitalRub!=null&&String(company.capitalRub).trim()!==''&&Number.isFinite(Number(company.capitalRub)));metric(metrics,'trend','Выручка',money(num(latest?.financialResult?.['2110']),latest?.unit),latest?String(latest.year)+' год':'Отчётность не получена',latest?.unit==='thousand_rub'&&num(latest?.financialResult?.['2110'])!==null);metric(metrics,'chart','Чистая прибыль / убыток',money(num(latest?.financialResult?.['2400']),latest?.unit),latest?String(latest.year)+' год':'Отчётность не получена',latest?.unit==='thousand_rub'&&num(latest?.financialResult?.['2400'])!==null);anchor.after(metrics);anchor=metrics;
         const graph=chart(reports),financeSection=section('Финансы и имущество');if(graph&&financeSection){financeSection.querySelector('summary').after(graph);}
-        const tools=skip(E('div','ef-toolbar'));btn(tools,'Все результаты',()=>{const el=rating?.querySelector('.ef-results [data-filter=all]');if(el){el.click();jump(el);}else jump(first);},'ef-primary');if(docs){btn(tools,'Параметры договора',()=>{docs.open=true;jump(docs.querySelector('input')||docs);});btn(tools,'Документы',()=>jump(docs,true));}btn(tools,'Отчёт',()=>jump(ac));anchor.after(tools);anchor=tools;
+        const tools=skip(E('div','ef-toolbar'));btn(tools,'Все результаты',()=>{const el=rating?.querySelector('.ef-results [data-filter=all]');if(el){el.click();jump(el);}else jump(first);});if(docs){btn(tools,'Параметры договора',()=>{docs.open=true;jump(docs.querySelector('input')||docs);});btn(tools,'Документы',()=>jump(docs,true));}btn(tools,'Отчёт',()=>jump(ac));anchor.after(tools);anchor=tools;
         const steps=skip(E('div','ef-steps'));
         for(const [text,selector] of [['Сверить статус','[data-field=status]'],['Имущество','[data-criterion=assets]'],['Налоги ФНС','[data-criterion=tax]'],['Суды','[id=legal-status-0]'],['Банкротство','[id=legal-status-1]']]){
             const el=checkPanel.querySelector(selector);
             if(!el)continue;
             btn(steps,text,()=>{
-                for(let p=el;p&&p!==checkPanel;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;
+                checkPanel.efGuide?.reveal(el);for(let p=el;p&&p!==checkPanel;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;
                 jump(el.closest('.ef-manual-item')||el,true);
             });
         }
@@ -252,7 +252,7 @@ body.ef-theme{margin:0;padding:24px 24px 40px 266px;background:var(--ef-bg);colo
         checkPanel.classList.add('ef-dashboard');
         const layout=()=>checkPanel.style.setProperty('--ef-side-top',(hero.offsetHeight+18)+'px');layout();if(typeof ResizeObserver==='function'){layoutObserver=new ResizeObserver(layout);layoutObserver.observe(hero);}
         function refreshSections(){for(const d of checkPanel.querySelectorAll(':scope > details')){const s=d.querySelector('summary');if(!s)continue;const t=s.textContent;let state=/выявлены сведения|найдено судебное|найдено действующее|признаки банкротства/i.test(t)?'attention':/проверено частично|проверено полностью|сведения не найдены в пределах поиска|подтверждено исключение/i.test(t)?'partial':'unknown';if(t.startsWith('Налоги и задолженности')&&tax?.totals?.total>0)state='attention';s.dataset.state=state;}}
-        function refreshDocs(){preview.replaceChildren();const entries=Array.from(docs?.querySelectorAll('details')||[]).map(d=>d.querySelector('summary')).filter(Boolean);let done=0;for(const s of entries){if(/ — (Проверено сотрудником|Замена с заключением юриста|Есть замечания|Не применимо)$/.test(s.textContent))done++;}entries.slice(0,5).forEach(s=>{const b=btn(preview,'',()=>{docs.open=true;jump(s.parentElement,true);},'');const text=s.textContent,mark=/ — Есть замечания$/.test(text)?'issue':/ — (Проверено сотрудником|Замена с заключением юриста|Не применимо)$/.test(text)?'done':/ — Запрошено$/.test(text)?'requested':'pending';const ind=add(b,'span','ef-doc-ind',mark==='done'?'✓':mark==='issue'?'!':mark==='requested'?'◷':'□');ind.dataset.state=mark;add(b,'span','',text);});if(entries.length>5)add(preview,'small','','Ещё '+(entries.length-5)+' позиций в полном перечне');if(!entries.length)add(preview,'small','','Перечень пока недоступен.');count.textContent=`Зафиксировано оценок: ${done} из ${entries.length}`;fill.style.width=(entries.length?done/entries.length*100:0)+'%';prog.setAttribute('role','progressbar');prog.setAttribute('aria-label','Оценки документов');prog.setAttribute('aria-valuemin','0');prog.setAttribute('aria-valuemax',String(entries.length||1));prog.setAttribute('aria-valuenow',String(done));}
+        function refreshDocs(){preview.replaceChildren();const entries=Array.from(docs?.querySelectorAll('details')||[]).map(d=>d.querySelector('summary')).filter(Boolean);let done=0;for(const s of entries){if(/ — (Проверено сотрудником|Замена с заключением юриста|Есть замечания|Не применимо)$/.test(s.textContent))done++;}entries.slice(0,5).forEach(s=>{const b=btn(preview,'',()=>{checkPanel.efGuide?.reveal(s);docs.open=true;jump(s.parentElement,true);},'');const text=s.textContent,mark=/ — Есть замечания$/.test(text)?'issue':/ — (Проверено сотрудником|Замена с заключением юриста|Не применимо)$/.test(text)?'done':/ — Запрошено$/.test(text)?'requested':'pending';const ind=add(b,'span','ef-doc-ind',mark==='done'?'✓':mark==='issue'?'!':mark==='requested'?'◷':'□');ind.dataset.state=mark;add(b,'span','',text);});if(entries.length>5)add(preview,'small','','Ещё '+(entries.length-5)+' позиций в полном перечне');if(!entries.length)add(preview,'small','','Перечень пока недоступен.');count.textContent=`Зафиксировано оценок: ${done} из ${entries.length}`;fill.style.width=(entries.length?done/entries.length*100:0)+'%';prog.setAttribute('role','progressbar');prog.setAttribute('aria-label','Оценки документов');prog.setAttribute('aria-valuemin','0');prog.setAttribute('aria-valuemax',String(entries.length||1));prog.setAttribute('aria-valuenow',String(done));}
         checkPanel.efGuide?.attach(hero,rating);
         refreshSections();refreshDocs();observer=new MutationObserver(()=>{refreshSections();refreshDocs();});if(rating)for(const p of rating.querySelectorAll(':scope > p'))observer.observe(p,{childList:true,subtree:true,characterData:true});for(const s of checkPanel.querySelectorAll(':scope > details > summary'))observer.observe(s,{childList:true,subtree:true,characterData:true});for(const s of Array.from(docs?.querySelectorAll('details')||[]).map(d=>d.querySelector('summary')).filter(Boolean))observer.observe(s,{childList:true,subtree:true,characterData:true});
     }

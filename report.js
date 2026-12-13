@@ -1,4 +1,4 @@
-/* Единая формула 0.14.8 — уточнённая логика оценки. */
+/* Единая формула 0.15.0 — уточнённая логика оценки. */
 (() => {
     'use strict';
     const VERSION=APP_VERSION, KEY='edformula.history.v1';
@@ -57,6 +57,7 @@
         const yearMax=()=>Number(today().slice(0,4));
         const fmt=n=>n.toLocaleString('ru-RU',{maximumFractionDigits:6});
         const str=x=>x==null?'':String(x);
+        const corrections=p=>Array.from(p.querySelectorAll('[data-correction]'),f=>f.dataset.correction);
         const regFields=[['name','Наименование юридического лица',knownName],['ogrn','ОГРН',company?.ogrn||finance?.ogrn],['kpp','КПП (если применимо)',company?.kpp],['registrationDate','Дата регистрации',company?.registrationDate,'date'],['address','Юридический адрес',company?.address],['actualAddress','Фактический адрес',''],['mainOkved','Основной ОКВЭД / деятельность',company?.mainOkved],['director','Руководитель',company?.director],['directorRole','Должность руководителя',company?.directorRole],['capitalRub','Уставный капитал, руб.',company?.capitalRub,'money']];
         const statusLabels={unknown:'Не установлено',active:'Действующая',liquidation:'В процессе ликвидации',terminated:'Прекратила деятельность',other:'Иной статус — требуется оценка'};
         const makeBox=(target,title,first=false)=>{const box=document.createElement('div');box.className='ef-manual-box';box.dataset.reportSkip='1';if(first)target.querySelector('summary').after(box);else target.appendChild(box);add(box,'h3',title);return box;};
@@ -76,14 +77,15 @@
             const changed=()=>{dirty.add('name');msg.textContent='Есть незафиксированные изменения.';refresh();};watch([...Object.values(fields),status,source,date],changed);
             button(box,'Зафиксировать реквизиты',()=>{
                 const next=Object.fromEntries(Object.entries(fields).map(([k,f])=>[k,f.value.trim()]));
-                if(!next.name||!source.value.trim()||!api.isoDate(date.value)||date.value>today()){msg.textContent='Укажите наименование, источник и корректную дату сведений.';return;}
+                if(next.registrationDate&&api.isoDate(next.registrationDate))next.registrationDate=api.isoDate(next.registrationDate);
+                if(!next.name||!source.value.trim()||!api.isoDate(date.value)||api.isoDate(date.value)>today()){msg.textContent='Укажите наименование, источник и корректную дату сведений.';return;}
                 if(next.ogrn&&!api.validOGRN(next.ogrn)){msg.textContent='ОГРН должен быть корректным 13-значным номером юридического лица.';return;}
                 if(next.kpp&&!/^\d{4}[0-9A-Z]{2}\d{3}$/.test(next.kpp)){msg.textContent='КПП: проверьте 9 символов.';return;}
-                if(next.registrationDate&&(!api.isoDate(next.registrationDate)||next.registrationDate>date.value)){msg.textContent='Дата регистрации не может быть позже даты сведений.';return;}
+                if(next.registrationDate&&(!api.isoDate(next.registrationDate)||next.registrationDate>api.isoDate(date.value))){msg.textContent='Дата регистрации не может быть позже даты сведений.';return;}
                 const cap=next.capitalRub===''?null:api.money(next.capitalRub);if(next.capitalRub!==''&&(cap===null||cap<0)){msg.textContent='Уставный капитал должен быть неотрицательной суммой.';return;}
                 const changedKeys=regFields.filter(([k])=>String(identity[k]??'')!==String(k==='capitalRub'?cap??'':next[k]??'')).map(([k])=>k);
-                if(changedKeys.length||identity.status!==status.value||identity.date!==date.value||identity.source!==source.value.trim()){invalidate(['identity','status','age','address','activity','director','capital','owners']);if(ownership.at&&changedKeys.includes('capitalRub'))dirty.add('owners-data');}
-                Object.assign(identity,next,{capitalRub:cap,status:status.value,source:source.value.trim(),date:date.value,at:new Date().toLocaleString('ru-RU')});dirty.delete('name');
+                if(changedKeys.length||identity.status!==status.value||identity.date!==api.isoDate(date.value)||identity.source!==source.value.trim()){invalidate(['identity','status','age','address','activity','director','capital','owners']);if(ownership.at&&changedKeys.includes('capitalRub'))dirty.add('owners-data');}
+                Object.assign(identity,next,{corrections:corrections(box),capitalRub:cap,status:status.value,source:source.value.trim(),date:api.isoDate(date.value),at:new Date().toLocaleString('ru-RU')});dirty.delete('name');
                 msg.textContent='Зафиксировано сотрудником: '+identity.name+'; '+identity.source+' от '+identity.date+'.';refresh();
             });
         }
@@ -101,17 +103,17 @@
                 const i=field(d,'ИНН участника (если известен)');i.value=str(initial.inn);i.dataset.owner='inn';i.inputMode='numeric';
                 const sh=field(d,'Доля, %');sh.value=str(initial.sharePercent);sh.dataset.owner='share';sh.inputMode='decimal';const no=field(d,'Номинал доли, руб.');no.value=str(initial.nominalRub);no.dataset.owner='nominal';no.inputMode='decimal';
                 const item={d,name:n,kind:k,inn:i,share:sh,nominal:no};rows.push(item);watch([n,k,i,sh,no],changed);
-                button(d,'Удалить участника',()=>{rows.splice(rows.indexOf(item),1);d.remove();changed();});if(mark)changed();
+                button(d,'Удалить участника',()=>{if(!mark&&!confirm("Исключить участника из ручной сверки? Исходная выписка сохранится."))return;rows.splice(rows.indexOf(item),1);d.remove();changed();});if(mark)changed();
             }
             for(const x of (company?.participants||[]))appendOwner(x,false);
             button(box,'Добавить участника',()=>appendOwner());const source=field(box,'Источник состава участников');const date=dateField(box,'Дата сведений об участниках');watch([source,date],changed);
             button(box,'Зафиксировать состав участников',()=>{
-                if(!source.value.trim()||!api.isoDate(date.value)||date.value>today()){msg.textContent='Укажите источник и дату сведений.';return;}
+                if(!source.value.trim()||!api.isoDate(date.value)||api.isoDate(date.value)>today()){msg.textContent='Укажите источник и дату сведений.';return;}
                 const raw=rows.map(({d,...fields})=>Object.fromEntries(Object.entries(fields).map(([k,f])=>[k,f.value.trim()])));
                 const result=api.validateOwners(raw,identity.capitalRub??api.number(company?.capitalRub));if(result.error){msg.textContent=result.error;return;}
                 if(result.rows.some(x=>x.inn&&!validateINN(x.inn))){msg.textContent='Проверьте контрольные цифры ИНН участников.';return;}
-                if(JSON.stringify(ownership.rows)!==JSON.stringify(result.rows)||ownership.source!==source.value.trim()||ownership.date!==date.value)invalidate(['owners','capital']);
-                Object.assign(ownership,{...result,source:source.value.trim(),date:date.value,at:new Date().toLocaleString('ru-RU')});dirty.delete('owners-data');msg.textContent='Зафиксировано: '+result.rows.length+' участн.; сумма долей '+fmt(result.sum)+'%; номиналы '+fmt(result.nominalSum)+' руб.';onOwners(ownership.rows);refresh();
+                if(JSON.stringify(ownership.rows)!==JSON.stringify(result.rows)||ownership.source!==source.value.trim()||ownership.date!==api.isoDate(date.value))invalidate(['owners','capital']);
+                Object.assign(ownership,{corrections:corrections(box),...result,source:source.value.trim(),date:api.isoDate(date.value),at:new Date().toLocaleString('ru-RU')});dirty.delete('owners-data');msg.textContent='Зафиксировано: '+result.rows.length+' участн.; сумма долей '+fmt(result.sum)+'%; номиналы '+fmt(result.nominalSum)+' руб.';onOwners(ownership.rows);refresh();
             });
         }
         const finSection=section('Финансы и имущество');
@@ -120,13 +122,13 @@
             const year=yearField(box,'Отчётный год');const defs=[['revenue','Выручка за отчётный год'],['previousRevenue','Выручка за предыдущий год'],['netProfit','Чистая прибыль / убыток'],['staff','Численность работников, чел.']];const fs=Object.fromEntries(defs.map(([k,t])=>{const f=field(box,t);f.inputMode='decimal';f.dataset.field=k;return [k,f];}));
             const source=field(box,'Источник финансовых сведений'),date=dateField(box,'Дата финансовых сведений');const msg=add(box,'p','Финансовые сведения не зафиксированы.');
             watch([year,...Object.values(fs),source,date],()=>{dirty.add('finance-data');msg.textContent='Есть незафиксированные изменения.';refresh();});
-            button(box,'Зафиксировать финансовые сведения',()=>{const y=year.value.trim();if(!validYear(y)||!source.value.trim()||!api.isoDate(date.value)||date.value>today()||Number(date.value.slice(0,4))<Number(y)+1){msg.textContent='Укажите завершённый отчётный год, источник и корректную дату сведений после отчётного года.';return;}const values=Object.fromEntries(Object.entries(fs).map(([k,f])=>[k,api.number(f.value)]));if(Object.entries(fs).some(([k,f])=>f.value.trim()&&values[k]===null)||Object.values(values).every(v=>v===null)||['revenue','previousRevenue','staff'].some(k=>values[k]!==null&&values[k]<0)||(values.staff!==null&&!Number.isSafeInteger(values.staff))){msg.textContent='Введите хотя бы один корректный показатель. Выручка и численность неотрицательны, численность — целое число.';return;}invalidate(['revenue','staff','assets','autonomy','profit','wear']);Object.assign(financeFacts,values,{year:y,source:source.value.trim(),date:date.value,at:new Date().toLocaleString('ru-RU')});dirty.delete('finance-data');msg.textContent='Зафиксировано за '+y+' год. '+(values.revenue!==null&&values.previousRevenue>0?'Изменение выручки: '+fmt((values.revenue/values.previousRevenue-1)*100)+'%.':'Изменение выручки не рассчитано.');refresh();});
-            button(box,'Сбросить ручные финансовые сведения',()=>{if(!confirm('Сбросить ручные финансовые сведения? Автоматическая отчётность останется.'))return;if(financeFacts.at)invalidate(['revenue','staff','assets','autonomy','profit','wear']);for(const f of box.querySelectorAll('[data-origin]'))delete f.dataset.origin;box.querySelectorAll('.eg-auto').forEach(el=>el.remove());year.value='';for(const f of Object.values(fs))f.value='';source.value='';date.value='';Object.assign(financeFacts,{year:'',revenue:null,previousRevenue:null,netProfit:null,staff:null,source:'',date:'',at:''});dirty.delete('finance-data');msg.textContent='Ручные финансовые сведения сброшены.';refresh();});
+            button(box,'Зафиксировать финансовые сведения',()=>{const y=year.value.trim();if(!validYear(y)||!source.value.trim()||!api.isoDate(date.value)||api.isoDate(date.value)>today()||Number(api.isoDate(date.value).slice(0,4))<Number(y)+1){msg.textContent='Укажите завершённый отчётный год, источник и корректную дату сведений после отчётного года.';return;}const values=Object.fromEntries(Object.entries(fs).map(([k,f])=>[k,api.number(f.value)]));if(Object.entries(fs).some(([k,f])=>f.value.trim()&&values[k]===null)||Object.values(values).every(v=>v===null)||['revenue','previousRevenue','staff'].some(k=>values[k]!==null&&values[k]<0)||(values.staff!==null&&!Number.isSafeInteger(values.staff))){msg.textContent='Введите хотя бы один корректный показатель. Выручка и численность неотрицательны, численность — целое число.';return;}invalidate(['revenue','staff','assets','autonomy','profit','wear']);Object.assign(financeFacts,values,{corrections:corrections(box),year:y,source:source.value.trim(),date:api.isoDate(date.value),at:new Date().toLocaleString('ru-RU')});dirty.delete('finance-data');msg.textContent='Зафиксировано за '+y+' год. '+(values.revenue!==null&&values.previousRevenue>0?'Изменение выручки: '+fmt((values.revenue/values.previousRevenue-1)*100)+'%.':'Изменение выручки не рассчитано.');refresh();});
+            button(box,'Сбросить ручные финансовые сведения',()=>{if(!confirm('Сбросить ручные финансовые сведения? Автоматическая отчётность останется.'))return;if(financeFacts.at)invalidate(['revenue','staff','assets','autonomy','profit','wear']);for(const f of box.querySelectorAll('[data-origin]'))delete f.dataset.origin;year.value='';for(const f of Object.values(fs))f.value='';source.value='';date.value='';Object.assign(financeFacts,{corrections:[],year:'',revenue:null,previousRevenue:null,netProfit:null,staff:null,source:'',date:'',at:''});box.querySelectorAll('input').forEach(f=>f.efRestore?.());dirty.delete('finance-data');msg.textContent='Ручные финансовые сведения сброшены.';refresh();});
         }
         for(const [group,criteria] of manualGroups){
             const target=section(group);if(!target)continue;
             const box=document.createElement('div');box.className='ef-manual-box';box.dataset.reportSkip='1';target.appendChild(box);
-            add(box,'h3','Экспертная проверка сотрудником');add(box,'small','Укажите источник, дату сведений и основание оценки. Ручная оценка не заменяет проверку специалистом.');
+            add(box,'h3','Экспертная проверка сотрудником');add(box,'small','Укажите источник, дату сведений и основание оценки. Отметка о ручной экспертизе обозначает задачу и не влияет на оценку риска.');
             for(const [id,title,hint,kind] of criteria){
                 const item={id,title,group,hint,status:'pending',note:'',source:'',date:'',at:'',value:null};entries.push(item);
                 const d=document.createElement('details');d.className='ef-manual-item';box.appendChild(d);const h=add(d,'summary',title+' — Не проверено');add(d,'p',hint);
@@ -138,16 +140,13 @@
                 const checks=[];
                 if(id==='tax'){
                     checkLink(d,'https://pb.nalog.ru/','Открыть «Прозрачный бизнес» ФНС');
-                    add(d,'p','Введите период и результат по каждому пункту. Если источник недоступен, выберите «Источник недоступен». Штрафы в срезе долга не заменяют сведения о правонарушениях.');
+                    add(d,'p','Укажите период и результат по каждому пункту.');
                     for(const title of ['Уплаченные налоги','Задолженность на дату проверки','Доходы','Расходы','Налоговые правонарушения']){
                         checks.push([title,field(d,title,'Период, сумма или результат поиска')]);
                     }
                 }
-                if(id==='assets')add(d,'p','Сверьте за последний год строки 1150, 1240, 1250. Укажите состав, единицы и достаточность для договора. По укрупнённой форме запросите расшифровки.');
-                if(id==='status')add(d,'p','Проверьте, не указан ли ликвидатор вместо директора. Дату и статус сверяйте по свежей выписке.');
-                if(id==='director')add(d,'p','Установите подписанта, срок и объём полномочий. Для представителя заказчика также нужна заверенная доверенность с правом сделки.');
-                if(id==='revenue')add(d,'p','Сравните баланс и Ф-2 за три периода. При падении выручки запросите у руководителя причину. Различайте убыток, отсутствие публикации и несдачу.');
-                if(id==='staff')add(d,'p','Сверьте фактическую численность по годовому РСВ. Штатное расписание может включать вакансии.');
+                if(id==='assets')for(const label of ['Имущество и техника','Право, срок и документ','Достаточность для договора']){const f=field(d,label);f.dataset.property='1';checks.push([label,f]);}
+
                 d.dataset.criterion=id;
                 const source=field(d,'Источник сведений','Название документа, реестр, ссылка или реквизиты');
                 const date=document.createElement('input');date.type='date';date.max=today();const dl=add(d,'label','Дата сведений или проверки источника');dl.appendChild(date);
@@ -157,16 +156,16 @@
                 watch([select,source,date,note,...checks.map(x=>x[1]),...Object.values(sums),...(period?[period]:[])],changed);
                 button(d,'Зафиксировать критерий',()=>{
                     const calc=metric?compute():null;
-                    if(metric&&(calc.error||!validYear(period.value.trim())||!date.value||Number(date.value.slice(0,4))<Number(period.value.trim())+1)){msg.textContent=calc.error||'Укажите завершённый отчётный год и дату сведений после этого года.';return;}
+                    if(metric&&(calc.error||!validYear(period.value.trim())||!api.isoDate(date.value)||Number(api.isoDate(date.value).slice(0,4))<Number(period.value.trim())+1)){msg.textContent=calc.error||'Укажите завершённый отчётный год и дату сведений после этого года.';return;}
                     const v=metric?calc.value:null;
                     const status=metric?calc.status:select.value;
-                    if(status!=='pending'&&(!source.value.trim()||!date.value||date.value>date.max||!note.value.trim())){msg.textContent='Укажите источник, корректную дату и обоснование.';return;}
-                    if(status==='ok'&&checks.some(([,f])=>!f.value.trim())){msg.textContent='Для положительной оценки заполните все пять пунктов ФНС.';return;}
+                    if(status!=='pending'&&(!source.value.trim()||!api.isoDate(date.value)||api.isoDate(date.value)>date.max||!note.value.trim())){msg.textContent='Укажите источник, корректную дату и обоснование.';return;}
+                    if(id==='tax'&&status==='ok'&&checks.some(([,f])=>!f.value.trim())){msg.textContent='Для положительной оценки заполните все пять пунктов ФНС.';return;}
                     const detail=checks.map(([title,f])=>'\n'+title+': '+(f.value.trim()||'Не проверено')).join('');
-                    Object.assign(item,{status,source:status==='pending'?'':source.value.trim(),date:status==='pending'?'':date.value,note:status==='pending'?'':note.value.trim()+detail,at:status==='pending'?'':new Date().toLocaleString('ru-RU'),value:v,inputs:metric?calc.values:null,year:metric?period.value.trim():''});dirty.delete(id);
+                    Object.assign(item,{corrections:status==='pending'?[]:corrections(d),status,source:status==='pending'?'':source.value.trim(),date:status==='pending'?'':api.isoDate(date.value),note:status==='pending'?'':note.value.trim()+detail,at:status==='pending'?'':new Date().toLocaleString('ru-RU'),value:v,inputs:metric?calc.values:null,year:metric?period.value.trim():''});dirty.delete(id);
                     h.textContent=title+' — '+manualLabels[status];h.dataset.manualStatus=status;msg.textContent='Зафиксировано: '+manualLabels[status];refresh();
                 });
-                button(d,'Сбросить критерий',()=>{for(const f of d.querySelectorAll('[data-origin]'))delete f.dataset.origin;d.querySelectorAll('.eg-auto').forEach(el=>el.remove());checks.forEach(([,f])=>f.value='');select.value='pending';if(metric){for(const f of Object.values(sums))f.value='';period.value='';preview.textContent='Заполните исходные суммы для расчёта.';preview.dataset.status='pending';}source.value='';date.value='';note.value='';Object.assign(item,{status:'pending',source:'',date:'',note:'',at:'',value:null,inputs:null,year:''});dirty.delete(id);h.textContent=title+' — Не проверено';h.dataset.manualStatus='pending';msg.textContent='Результат сброшен.';refresh();});
+                button(d,'Сбросить критерий',()=>{for(const f of d.querySelectorAll('[data-origin]'))delete f.dataset.origin;checks.forEach(([,f])=>f.value='');select.value='pending';if(metric){for(const f of Object.values(sums))f.value='';period.value='';preview.textContent='Заполните исходные суммы для расчёта.';preview.dataset.status='pending';}source.value='';date.value='';note.value='';d.querySelectorAll('input').forEach(f=>f.efRestore?.());d.efRecalc?.();Object.assign(item,{corrections:[],status:'pending',source:'',date:'',note:'',at:'',value:null,inputs:null,year:''});dirty.delete(id);h.textContent=title+' — Не проверено';h.dataset.manualStatus='pending';msg.textContent='Результат сброшен.';refresh();});
             }
         }
         const norm=x=>String(x??'').trim().replace(/\s+/g,' ').toLocaleLowerCase('ru-RU');
@@ -185,7 +184,7 @@
             for(const card of checkPanel.querySelectorAll('.ef-metric[data-manual-key]')){if(card.dataset.autoKnown==='true')continue;const [v,period,suffix]=manualCards[card.dataset.manualKey]||[];const value=card.querySelector('.ef-metric-value'),note=card.querySelector('.ef-metric-note');if(v!=null){value.textContent=fmt(v)+suffix;note.textContent='Введено сотрудником · '+period;}else{value.textContent=card.dataset.autoValue;note.textContent=card.dataset.autoNote;}}
         };
         return {entries,identity,ownership,financeFacts,dirty,mode,knownName,expected:manualGroups.reduce((n,g)=>n+g[1].length,0),conflicts,identityReady,ownerReady,periods,syncHero,
-            report:()=>['Режим: '+mode,'РУЧНЫЕ РЕКВИЗИТЫ (не заменяют сведения ФНС)',...(identity.at?[...regFields.map(([k,t])=>t+': '+(identity[k]===null||identity[k]===''||identity[k]===undefined?'Не указано':identity[k])), 'Статус: '+statusLabels[identity.status], 'Источник: '+identity.source+'; дата: '+identity.date+'; зафиксировано: '+identity.at]:['Не зафиксированы']), 'РУЧНОЙ СОСТАВ УЧАСТНИКОВ',...(ownership.at?[...ownership.rows.map((x,i)=>`${i+1}. ${x.name}; тип: ${x.kind}; ИНН: ${x.inn||'не указан'}; доля: ${fmt(x.share)}%; номинал: ${fmt(x.nominal)} руб.`),'Источник: '+ownership.source+'; дата: '+ownership.date+'; зафиксировано: '+ownership.at]:['Не зафиксирован']), 'РУЧНЫЕ ФИНАНСОВЫЕ СВЕДЕНИЯ',...(financeFacts.at?['Год: '+financeFacts.year,'Выручка: '+(financeFacts.revenue??'Не указано'),'Выручка предыдущего года: '+(financeFacts.previousRevenue??'Не указано'),'Чистая прибыль / убыток: '+(financeFacts.netProfit??'Не указано'),'Численность: '+(financeFacts.staff??'Не указано'),'Источник: '+financeFacts.source+'; дата: '+financeFacts.date+'; зафиксировано: '+financeFacts.at]:['Не зафиксированы']),...entries.map(x=>`${x.group} / ${x.title}: ${manualLabels[x.status]}${x.value!==null?' (значение: '+fmt(x.value)+')':''}${x.year?' | Отчётный год: '+x.year:''}${x.inputs?' | Исходные суммы, руб.: '+api.specs[x.id].map(([k,t])=>t+' = '+x.inputs[k]).join('; '):''}${x.at?' | Источник: '+x.source+' | Дата сведений: '+x.date+' | Зафиксировано: '+x.at+'\n  Основание: '+x.note:''}`)].join('\n')};
+            report:()=>['Режим: '+mode,'РУЧНЫЕ РЕКВИЗИТЫ (не заменяют сведения ФНС)',...(identity.at?[...regFields.map(([k,t])=>t+': '+(identity[k]===null||identity[k]===''||identity[k]===undefined?'Не указано':k==='capitalRub'?fmt(identity[k]):identity[k])), 'Статус: '+statusLabels[identity.status], 'Источник: '+identity.source+'; дата: '+identity.date+'; зафиксировано: '+identity.at]:['Не зафиксированы']), 'РУЧНОЙ СОСТАВ УЧАСТНИКОВ',...(ownership.at?[...ownership.rows.map((x,i)=>`${i+1}. ${x.name}; тип: ${x.kind}; ИНН: ${x.inn||'не указан'}; доля: ${fmt(x.share)}%; номинал: ${fmt(x.nominal)} руб.`),'Источник: '+ownership.source+'; дата: '+ownership.date+'; зафиксировано: '+ownership.at]:['Не зафиксирован']), 'РУЧНЫЕ ФИНАНСОВЫЕ СВЕДЕНИЯ',...(financeFacts.at?['Год: '+financeFacts.year,'Выручка: '+(financeFacts.revenue==null?'Не указано':fmt(financeFacts.revenue)),'Выручка предыдущего года: '+(financeFacts.previousRevenue==null?'Не указано':fmt(financeFacts.previousRevenue)),'Чистая прибыль / убыток: '+(financeFacts.netProfit==null?'Не указано':fmt(financeFacts.netProfit)),'Численность: '+(financeFacts.staff??'Не указано'),'Источник: '+financeFacts.source+'; дата: '+financeFacts.date+'; зафиксировано: '+financeFacts.at]:['Не зафиксированы']),...entries.filter(x=>x.at).map(x=>`${x.group} / ${x.title}: ${manualLabels[x.status]}${x.value!==null?' (значение: '+fmt(x.value)+')':''}${x.year?' | Отчётный год: '+x.year:''}${x.inputs?' | Исходные суммы, руб.: '+api.specs[x.id].map(([k,t])=>t+' = '+fmt(x.inputs[k])).join('; '):''}${x.at?' | Источник: '+x.source+' | Дата сведений: '+x.date+' | Зафиксировано: '+x.at+'\n  Основание: '+x.note:''}`)].join('\n')};
     }
     const legalNames=['Арбитражные дела','Банкротство','Исполнительные производства','Банковские счета'];
     const labels={series:'Подтверждена серия крупных исков',history:'Завершённое событие',reviewed:'Обстоятельства проверены юристом',pending:'Не проверено',found:'Выявлены сведения',none:'Не найдено в пределах поиска',unavailable:'Источник недоступен',signals:'Признаки банкротства, стадия не подтверждена',tax_current:'Документированное исключение по текущим налоговым платежам'};
@@ -206,8 +205,18 @@
     function download(record){const b=new Blob(['\uFEFF',record.report],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(b);const a=document.createElement('a');a.href=url;a.download='edformula-'+record.inn+'-'+record.savedAt.slice(0,10)+'.txt';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
     async function copy(record,message){try{await navigator.clipboard.writeText(record.report);message.textContent='Отчёт скопирован.';}catch(_){const t=document.createElement('textarea');t.value=record.report;t.readOnly=true;t.style.cssText='width:100%;height:160px;box-sizing:border-box';message.after(t);t.select();message.textContent='Выделен текст отчёта. Скопируйте его вручную.';}}
     function printReport(text){
-        const page=document.createElement('pre');
-        page.id='ef-print';page.textContent=text;
+        const page=document.createElement('article');
+        page.id='ef-print';
+        let block;
+        for(const raw of text.split('\n')){
+            const line=raw.trim();
+            if(!line)continue;
+            const head=/^[А-ЯЁ][А-ЯЁ ,·—-]{5,}(?:$| ·| \()/.test(line);
+            if(head||!block||!raw.startsWith('  '))block=add(page,'section','');
+            const node=add(block,head?'h2':'p',line);
+            if(/^Итог:|^Организация:|^•/.test(line))node.className='emphasis';
+            if(/^Следующий шаг/.test(line))node.className='action';
+        }
         document.getElementById('ef-print')?.remove();
         document.body.appendChild(page);
         window.addEventListener('afterprint',()=>page.remove(),{once:true});
@@ -256,7 +265,7 @@
     }
     // Текстовый снимок: не включает незакреплённые поля форм.
     // Справка и экран читают одни и те же основания, включая скрытые подробности.
-    const resultLabels={red:'Красный',yellow:'Жёлтый',green:'Зелёный',gray:'Серый',na:'Неприменимо'};
+    const resultLabels={red:'Критические риски',yellow:'Предупреждения',green:'Без выявленного риска',gray:'Не проверено',na:'Неприменимо'};
     const colorHelp={
         red:'Есть стоп-фактор или подтверждённое критическое отклонение.',
         yellow:'Выявлено обстоятельство, требующее оценки.',
@@ -279,7 +288,7 @@
         const head=add(box,'div','');head.className='ef-results-head';
         add(head,'strong','Все результаты');
         const fold=button(head,'Показать список',()=>select(list.hidden?'all':null));
-        const bar=add(box,'div','');bar.className='ef-filters';bar.setAttribute('role','group');bar.setAttribute('aria-label','Показать проверки по цвету');
+        const bar=add(box,'div','');bar.className='ef-filters';bar.setAttribute('role','group');bar.setAttribute('aria-label','Показать проверки по категории');
         const list=add(box,'div','');list.className='ef-results-list';
         const controls=[];
         function select(filter){
@@ -316,13 +325,13 @@
                 go.title='К проверке — '+r.title;
                 go.setAttribute('aria-label',go.title);
                 if(r.target!==r.id)button(d,'К ручной оценке →',()=>jump(r.id,r.id));
-                const line='• '+r.title+' — '+r.actual;
+                const line='• '+r.title+' — '+r.actual+(color==='gray'&&r.category!=='Документы'?'\n  Следующий шаг · '+r.action:'');
                 if(r.category==='Документы'){
                     const key='Источник · '+r.source+' | '+r.importance+'\nУсловие · '+r.rule+' Влияние · '+r.effect;
                     if(key!==lastDocumentRule)lines.push('\nДокументы · '+label.toLowerCase(),key);
                     lastDocumentRule=key;
                     lines.push(line);
-                }else lines.push(line,'  Источник · '+r.source+' | '+r.importance,
+                }else if(color==='gray')lines.push(line,'  Источник · '+r.source);else lines.push(line,'  Источник · '+r.source+' | '+r.importance,
                     '  Условие · '+r.rule+' Влияние · '+r.effect);
             }
         }
@@ -367,7 +376,7 @@
             let wrap=section;
             for(const [index,f] of b.items.entries()){
                 const fields=[['Результат',f.actual],['Условие',f.rule],['Источник',f.source],['Влияние',f.effect],['Следующий шаг',f.action]];
-                if(extra.includes(f))rows.push(f.title,...fields.map(([name,value])=>'  '+name+' — '+value));
+                if(extra.includes(f))rows.push(f.title,...fields.filter(([k])=>b.kind!=='missing'||['Результат','Источник','Следующий шаг'].includes(k)).map(([name,value])=>'  '+name+' — '+value));
                 if(render){
                     if(primary&&index===1&&b.items.length>2){
                         wrap=add(section,'details','');
@@ -431,7 +440,7 @@
         docs.replaceChildren();const docSummary=add(docs,'summary','Документы и полномочия — не проверено');
         add(docs,'p','Индивидуальный перечень по результатам проверки. Отметки сотрудника не являются автоматической проверкой документов. Не вводите паспортные данные и не прикладывайте закрытые документы.');
         const contract=document.createElement('div');contract.dataset.reportSkip='1';docs.appendChild(contract);add(contract,'h3','Параметры договора (обязательны для зелёного статуса)');
-        const subject=field(contract,'Предмет договора'), amount=field(contract,'Сумма договора, руб.','Например: 5000000'), term=field(contract,'Срок исполнения');
+        const subject=field(contract,'Предмет договора'), amount=field(contract,'Сумма договора, руб.','Например: 5 000 000'), term=field(contract,'Срок исполнения');
         add(contract,'label','Кто подписывает договор со стороны контрагента?');
         const signer=dropdown(contract,{pending:'Уточните основание подписи',director:'Руководитель без доверенности',proxy:'Представитель по доверенности'});
         signer.setAttribute('aria-label','Основание подписи');
@@ -463,7 +472,7 @@
         }
         for(const section of checkPanel.querySelectorAll(':scope > details')){
             const back=button(section,'К заключению',()=>toDecision(section));
-            back.className='ef-to-decision';
+            back.className='ef-to-decision ef-primary';
             back.dataset.reportSkip='1';
             section.querySelector('summary').after(back);
         }
@@ -476,6 +485,7 @@
                 id.startsWith('metric-')?checkPanel.querySelector('[data-auto-metric="'+id.slice(7)+'"]'):
                 checkPanel.querySelector('[data-criterion="'+id+'"]');
             if(!target)return;
+            guide?.reveal(target);
             for(let el=target;el&&el!==checkPanel;el=el.parentElement)if(el.tagName==='DETAILS')el.open=true;
             const focus=target.matches('select')?target:target.querySelector('summary,input:not(:disabled),select:not(:disabled)')||target;
             for(let el=focus;el&&el!==target;el=el.parentElement)if(el.tagName==='DETAILS')el.open=true;
@@ -545,7 +555,7 @@
             const hero=checkPanel.querySelector('.ef-hero');
             if(hero)window.efProfile?.syncManual(hero,manual.dirty.has('name')?{}:manual.identity,conflicts);
             docSummary.textContent='Документы и полномочия — '+(docDone===items.length&&items.length?'проверено полностью ('+docDone+' из '+items.length+'; замечания: '+docIssues+')':docDone?'проверено частично ('+docDone+' из '+items.length+')':'не проверено');
-            guide?.update();
+            guide?.update(rating,view.brief,result.criteria);
             documentProgress.textContent=`Зафиксировано оценок документов: ${docDone} из ${items.length}.`;
         }
         function renderDoc(item){
@@ -577,15 +587,23 @@
         const msg=add(checkPanel,'p','');msg.dataset.reportSkip='1';msg.setAttribute('aria-live','polite');
         function snapshot(){
             refresh();const savedAt=new Date().toISOString();const id=globalThis.crypto?.randomUUID?.()||savedAt+'-'+Math.random().toString(36).slice(2);
-            const legalText=legal.map((s,i)=>`${legalNames[i]}: ${labels[s.status]}${s.at?' ('+s.at+')':''}${s.note?'\n  Основание: '+s.note:''}`).join('\n');
-            const documentText=items.map(x=>`${x.title}: ${docLabels[x.status]}${x.note?' — '+x.note:''}${x.approval?' • Основание замены: '+x.approval:''}`).join('\n');
+            const legalText=legal.filter(s=>s.status!=='pending').map((s,i)=>`${legalNames[legal.indexOf(s)]}: ${labels[s.status]}${s.at?' ('+s.at+')':''}${s.note?'\n  Основание: '+s.note:''}`).join('\n');
+            const documentText=items.filter(x=>x.status!=='pending').map(x=>`${x.title}: ${docLabels[x.status]}${x.note?' — '+x.note:''}${x.approval?' • Основание замены: '+x.approval:''}`).join('\n');
             const latest=finance?.reports?.[0];
             const rub=n=>typeof n==='number'&&Number.isFinite(n)?n.toLocaleString('ru-RU',{style:'currency',currency:'RUB'}):'Не подтверждено';
             const money=(code)=>latest?.unit==='thousand_rub'&&typeof latest.financialResult?.[code]==='number'?rub(latest.financialResult[code]*1000):'Не подтверждено';
             const metric=(m,suffix='')=>typeof m?.value==='number'&&Number.isFinite(m.value)?m.value.toLocaleString('ru-RU',{maximumFractionDigits:6})+suffix:'Не оценено';
             const organization=company?.name||tax?.record?.name||finance?.name||(manual.identity.name?manual.identity.name+' (введено сотрудником)':'Наименование не установлено');
             const brief=[`ЕГРЮЛ: ${egrulMessage}`,`ОГРН: ${company?.ogrn||(finance?.ogrn?finance.ogrn+' (ГИР БО)':'')||(manual.identity.ogrn?manual.identity.ogrn+' (введено сотрудником)':'Не подтверждён')}`,`Регистрация: ${company?.registrationDate||'Не подтверждена'}`,`Уставный капитал: ${company?.capitalRub!=null&&String(company.capitalRub).trim()!==''&&Number.isFinite(Number(company.capitalRub))?rub(Number(company.capitalRub)):'Не подтверждён'}`,`Налоговая задолженность: ${tax?.record&&Number.isFinite(tax?.totals?.total)?rub(tax.totals.total/100)+' (на '+(tax.manifest?.asOf||'неизвестную дату')+')':'Не подтверждена'}`,`Среднесписочная численность: ${staff||'Не подтверждена'}`,`Финансовая отчётность: ${latest?.year||'Не получена'}`,`Выручка: ${money('2110')}`,`Прибыль / убыток от продаж (2200): ${money('2200')}`,`Чистая прибыль / убыток (2400): ${money('2400')}`,`Финансовая независимость: ${metric(latest?.metrics?.autonomy)}`,`Рентабельность деятельности: ${metric(latest?.metrics?.profitability,'%')}`,`Изменение выручки: ${metric(finance?.revenueChange,'%')}`,`Износ основных средств: ${metric(latest?.metrics?.wear,'%')}`].join('\n');
-            const report=['ЕДИНАЯ ФОРМУЛА — ПРЕДВАРИТЕЛЬНАЯ СПРАВКА',`Дата формирования: ${new Date(savedAt).toLocaleString('ru-RU')}`,`Организация: ${organization}`,`ИНН: ${inn}`,`Версия: ${VERSION}`,`Подписант: ${signer.value==='pending'?'не подтверждён':signer.selectedOptions[0].textContent}`,`Итог: ${rating}`,reportReasons,reportSummary.split('\n')[1],reportReview,'Решение о договоре принимает ответственный специалист. Ручные результаты не подтверждены автоматически. PDF-оригиналы ГИР БО не сверены.',`Предмет: ${subject.value||'не указан'}\nСумма (как введено сотрудником): ${amount.value||'не указана'}\nСрок: ${term.value||'не указан'}`,'\nКРАТКОЕ РЕЗЮМЕ (автоматические данные; ручные сведения выделены отдельно)',brief,checkPanel.querySelector('.ef-hero')?.efLookup?.report()||'','\n'+reportSummary,'\nПОДРОБНЫЕ РЕЗУЛЬТАТЫ ПРОВЕРКИ',extract(checkPanel),'\nРУЧНАЯ ЭКСПЕРТНАЯ ПРОВЕРКА',manual.report(),'\nЗАФИКСИРОВАННЫЕ ЮРИДИЧЕСКИЕ РЕЗУЛЬТАТЫ',legalText,'\nПЕРЕЧЕНЬ ДОКУМЕНТОВ',documentText].join('\n');
+            const changes=[manual.identity,manual.ownership,manual.financeFacts,...manual.entries].flatMap(x=>x.corrections||[]);
+            const extras=['КАРТОЧКА КОНТРАГЕНТА',...[
+                ['КПП',company?.kpp],['Адрес',company?.address],['Статус',company?.status||company?.profile?.status],
+                ['Основной ОКВЭД',company?.mainOkved],['Руководитель',company?.director],
+                ['Дата выписки',company?.statementDate],['Срез долга ФНС',tax?.manifest?.asOf]
+            ].map(([k,v])=>k+' · '+(v||'уточнить по источнику')),brief,
+            ...Array.from(checkPanel.querySelectorAll('.eg-bo > *'),x=>x.textContent),
+            ...(changes.length?['УТОЧНЕНИЯ ФОРМ · СВЕРЬТЕ С ЗАФИКСИРОВАННЫМИ ДАННЫМИ',...changes]:[])].join('\n');
+            const report=['ЕДИНАЯ ФОРМУЛА — ПРЕДВАРИТЕЛЬНАЯ СПРАВКА',`Дата формирования: ${new Date(savedAt).toLocaleString('ru-RU')}`,`Организация: ${organization}`,`ИНН: ${inn}`,`Версия: ${VERSION}`,`Подписант: ${signer.value==='pending'?'не подтверждён':signer.selectedOptions[0].textContent}`,`Итог: ${rating}`,reportReasons,reportSummary.split('\n')[1],reportReview,'Решение о договоре принимает ответственный специалист. Ручные результаты не подтверждены автоматически. PDF-оригиналы ГИР БО не сверены.',`Предмет: ${subject.value||'не указан'}\nСумма договора: ${rub(window.efManualData.money(amount.value))}\nСрок: ${term.value||'не указан'}`,extras,checkPanel.querySelector('.ef-hero')?.efLookup?.report()||'','\n'+reportSummary,'\nРУЧНАЯ ЭКСПЕРТНАЯ ПРОВЕРКА',manual.report(),legalText?'\nЗАФИКСИРОВАННЫЕ ЮРИДИЧЕСКИЕ РЕЗУЛЬТАТЫ\n'+legalText:'',documentText?'\nОТМЕТКИ ПО ДОКУМЕНТАМ\n'+documentText:''].join('\n');
             return {id,inn,name:company?.name||tax?.record?.name||finance?.name||manual.identity.name||inn,savedAt,rating,report};
         }
         if(save){save.disabled=false;save.addEventListener('click',()=>{try{const r=snapshot();const old=read();if(old.length>=30){msg.textContent='Достигнут предел 30 записей. Удалите ненужную запись в истории.';return;}write([r,...old]);msg.textContent='Справка сохранена в этом браузере. Откройте «История проверок».';refreshHistory();}catch(e){msg.textContent='Сохранение недоступно: '+e.message+'; скачайте отчёт.';}});}

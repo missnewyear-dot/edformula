@@ -6,7 +6,7 @@
     const previousRender = checkRender;
     const groups = [
         {title:'Арбитражные дела', url:'https://kad.arbitr.ru/', source:'КАД Арбитр',
-         steps:'Введите ИНН в поле участников дела. Проверьте все доступные периоды, роли организации, текущие дела и судебные акты. Картотека не охватывает все суды общей юрисдикции.',
+         steps:'Введите ИНН в поле участников дела. Для анализа серии снимите фильтр «Банкротные» и расположите иски по дате поступления от ранних к поздним. Проверьте все доступные периоды, роли организации, текущие дела и судебные акты. Картотека не охватывает все суды общей юрисдикции.',
          found:'Найдено судебное дело', none:'В проверенной картотеке дела не найдены',
          detail:'Период поиска, число дел, номера, роль, предмет и исход (либо границы поиска при отсутствии дел).',
          advice:'Передайте юристу роль, суммы и обстоятельства. Обычное дело требует оценки. Отдельно проверьте серию исков.'},
@@ -14,12 +14,12 @@
          steps:'1. В КАД выберите «Банкротные» и проверьте графу «Должник», стадию дела. 2. В Федресурсе откройте «Сведения о банкротстве» и «Публикации», проверьте намерения кредиторов. 3. Если их нет, вернитесь к арбитражным делам и проверьте последовательность исков. Различайте намерение, прошлое событие и действующую процедуру.',
          found:'Подтверждена процедура банкротства', none:'В проверенных источниках сведения не найдены',
          detail:'Какие реестры проверены, период, номер дела, дата сообщения, стадия процедуры либо границы поиска.',
-         advice:'Срочно передать юристу для определения стадии и ограничений; при подтверждённой процедуре действует строгий критерий интервью.'},
+         advice:'Срочно передать юристу для определения стадии и ограничений; действующая процедура исключает согласование по методике.'},
         {title:'Исполнительные производства', url:'https://fssp.gov.ru/iss/ip/', source:'Банк данных ФССП',
          steps:'Выберите поиск юридического лица, используйте ИНН, если предусмотрено формой, или точное наименование и регион. Сверьте организацию и актуальный статус производства.',
          found:'Найдено действующее производство', none:'В проверенном банке данных действующие производства не найдены',
          detail:'Параметры поиска, номера, основания, статус и сумма производств либо границы поиска.',
-         advice:'Передать юристу: любое действующее производство является строгим критерием отказа по интервью, необходима проверка актуальности.'},
+         advice:'Передать юристу: любое действующее производство является стоп-фактором по методике, необходима проверка актуальности.'},
         {title:'Банковские счета', url:'https://service.nalog.ru/bi.do', source:'БАНКИНФОРМ / ФНС',
          steps:'Выберите запрос о действующих решениях о приостановлении операций. Введите ИНН и БИК по требованиям формы. При необходимости проверьте все известные банки.',
          found:'Найдено действующее решение о приостановлении', none:'В пределах выполненного запроса решений не найдено',
@@ -32,7 +32,7 @@
         panel.className='ef-cases';
         form.appendChild(panel);
         checkText(panel,'strong','Предвестники банкротства • серия исков');
-        checkText(panel,'p','В КАД снимите фильтр «Банкротные». Добавьте подряд все последние иски к компании как ответчику, от ранних к поздним. Для сильного сигнала нужны минимум пять подряд от 1 млн ₽ каждый с промежутками около 2–4 недель. Интервалы оценивает специалист.');
+        checkText(panel,'p','Внесите последовательные иски к ответчику от ранних к поздним.');
         const list=document.createElement('div');
         panel.appendChild(list);
         const rows=[];
@@ -41,7 +41,7 @@
         const info=checkText(panel,'p','');
         info.setAttribute('aria-live','polite');
         function read(){
-            const entries=rows.map(r=>({date:r.date.value,amount:r.amount.value,id:r.id.value.trim()}));
+            const entries=rows.map(r=>({date:window.efManualData.isoDate(r.date.value),amount:r.amount.value,id:r.id.value.trim()}));
             const {lines,eligible}=window.efEvidence.series(entries);
             let error='';
             const seen=new Set();
@@ -111,7 +111,7 @@
         checkText(overview,'h3','Ручная юридическая проверка');
         const progress=checkText(overview,'p','');progress.setAttribute('aria-live','polite');
         const results=document.createElement('ul');overview.appendChild(results);
-        checkText(overview,'small','Результаты введены сотрудником, не подтверждены приложением автоматически. Не сохраняются при новой проверке или перезагрузке.');
+        checkText(overview,'small','Требование экспертизы само по себе не означает риск. На оценку влияет введённый сотрудником результат. При новой проверке или перезагрузке введённые данные сбрасываются.');
         heading.after(overview);
         const state=groups.map(()=>({status:'pending',note:'',at:''}));
         function refresh(){
@@ -130,12 +130,11 @@
             section.replaceChildren();
             const summary=checkText(section,'summary',g.title+' — не проверено');
             checkRow(section,'Источник',g.source);
-            checkText(section,'p','Режим: ручная проверка. Автоматическое получение данных не подключено.');
-            checkText(section,'p',g.steps);
+            checkText(section,'p','Сверьте сведения с юристом.').className='eg-legal-prompt';
             addCopy(section,inn);
             checkLink(section,g.url,'Открыть официальный источник');
             if(g.extra){checkText(section,'p','Дополнительная сверка:');checkLink(section,g.extra,'Открыть КАД Арбитр');}
-            const form=document.createElement('div');form.style.marginTop='16px';
+            const form=document.createElement('div');form.dataset.steps=g.steps;form.style.marginTop='16px';
             const id='legal-status-'+i, noteId='legal-note-'+i;
             const label=checkText(form,'label','Результат проверки');label.htmlFor=id;
             const select=document.createElement('select');select.id=id;select.style.cssText='display:block;width:100%;padding:10px;margin:6px 0;';
@@ -164,7 +163,7 @@
             let bankFields=null;
             if(i===3){
                 const bankBox=document.createElement('div');bankBox.hidden=true;form.appendChild(bankBox);
-                checkText(bankBox,'p','Укажите причину, сумму, орган, решение и подтверждение. Неизвестные сведения не снимают красный риск. Исключение допустимо только при подтверждении, что все ограничения относятся к текущим налоговым платежам.');
+                checkText(bankBox,'p','Укажите все решения и основание оценки юриста.');
                 bankFields={};
                 for(const [key,title] of [['reason','Причина ограничения'],['amount','Общая сумма ограничений, руб.'],['authority','Орган, наложивший ограничение'],['decision','Номера, даты решений и источник'],['approval','Реквизиты заключения ответственного юриста']]){
                     const lab=checkText(bankBox,'label',title);lab.style.display='block';const f=document.createElement('input');f.type='text';f.maxLength=500;lab.appendChild(f);f.dataset.bankKey=key;bankFields[key]=f;
@@ -186,7 +185,7 @@
                 if(!Object.hasOwn(statusText,select.value)||(select.value==='signals'&&i!==1)||(select.value==='tax_current'&&i!==3))return;
                 const text=note.value.trim();
                 if(select.value!=='pending'&&!text){message.textContent='Укажите параметры поиска или причину недоступности источника.';note.focus();return;}
-                const date=checked.value;
+                const date=window.efManualData.isoDate(checked.value);
                 if(select.value!=='pending'&&(!date||date>window.efEvidence.today())){message.textContent='Укажите дату проверки не позднее сегодняшней.';return;}
                 const cases=timeline?.();
                 let caseNote='';
@@ -196,7 +195,7 @@
                     if(cases.lines.length&&['none','unavailable'].includes(select.value)){message.textContent='Указаны дела. Сверьте выбранный результат.';return;}
                     if(select.value==='series'&&!cases.eligible){message.textContent='Серия не подтверждена. Проверьте порядок и суммы пяти исков.';return;}
                     if(['series','reviewed'].includes(select.value)&&!opinion.value.trim()){message.textContent='Укажите основание заключения специалиста.';return;}
-                    caseNote=cases.lines.map(v=>'\nОтветчик • '+v.id+' • '+v.date+' • '+(v.amount===null?'сумма неизвестна':v.amount+' ₽')+(v.gap===null?'':' • интервал '+v.gap+' дн.')).join('');
+                    caseNote=cases.lines.map(v=>'\nОтветчик • '+v.id+' • '+v.date+' • '+(v.amount===null?'сумма неизвестна':v.amount.toLocaleString('ru-RU')+' ₽')+(v.gap===null?'':' • интервал '+v.gap+' дн.')).join('');
                     if(opinion.value.trim())caseNote+='\nЗаключение: '+opinion.value.trim();
                 }
                 let bank=null;
@@ -225,7 +224,7 @@
     for(const d of document.querySelectorAll('#sources details')){
         const name=d.querySelector('summary')?.textContent.trim();
         if(['КАД Арбитр','Федресурс / ЕФРСБ','ФССП','БАНКИНФОРМ'].includes(name)){
-            for(const p of d.querySelectorAll('p'))if(p.textContent.includes('Статус:'))p.textContent='Статус: предусмотрена ручная проверка и фиксация результата; автоматический доступ не подключён.';
+            for(const p of d.querySelectorAll('p'))if(p.textContent.includes('Статус:'))p.textContent='Откройте реестр и зафиксируйте результат в карточке. Спорные сведения передайте юристу.';
         }
     }
 })();

@@ -41,3 +41,37 @@
 .ef-theme .eg-copy-value{display:block;width:100%}
 .ef-theme .ef-hero-ids{align-items:center}
 @media(max-width:620px){.ef-theme .eg-manual,.ef-theme .eg-docs>details{padding:8px}.ef-theme .eg-help{padding:16px}.ef-theme .eg-question{min-width:26px}.ef-theme .eg-head button{width:100%}}
+
+.ef-theme #checkPanel .eg-complete{display:none!important}
+.eg-verdict{flex:1 0 100%;padding:12px;background:#f5f2ff;color:#35285f;border-radius:12px;font-size:14px;line-height:1.45}
+.eg-verdict strong{display:block;font-size:17px}
+.ef-theme #checkPanel button.ef-primary,.ef-theme #checkButton,.ef-theme #checkPanel .ef-back-decision{background:#5940a0!important;color:white!important;border-color:#5940a0!important}
+.ef-theme #checkPanel button.eg-edit{background:transparent;color:#5940a0;font-size:12px;padding:4px 8px;width:auto}
+.eg-help label,.eg-help input{display:block;width:100%;margin:7px 0;box-sizing:border-box}
+.eg-help input{padding:9px}
+.eg-help button{margin:5px}
+.eg-bar{scroll-margin:20px}
+.ef-theme #checkPanel .ef-result-row summary span{white-space:normal;overflow-wrap:anywhere}
+.ef-theme .ef-hero-info details{margin:8px 0}
+
+.eg-bo{padding:14px 18px;background:#eff6ff;border-left:4px solid #456caa;line-height:1.55;border-radius:8px;margin-top:12px}.eg-bo strong{color:#254980}.eg-stale{color:#874411;font-weight:600}.eg-help a{color:#523892}
+
+@media print{
+ @page{size:A4;margin:16mm 16mm 18mm;@bottom-right{content:"Единая формула     /     " counter(page) " из " counter(pages);font:9pt Arial;color:#655989}}
+ body #ef-print{font:10.4pt/1.32 Arial,sans-serif!important;white-space:normal!important;margin:0}
+ #ef-print section{break-inside:avoid}
+ #ef-print section:has(h2){break-after:avoid}
+ #ef-print h2{color:#49307d;font-size:12pt;margin:12pt 0 5pt;border-bottom:1pt solid #c9c0da;padding-bottom:3pt}
+ #ef-print p{margin:2pt 0;color:#242337;overflow-wrap:anywhere;orphans:3;widows:3}
+ #ef-print .emphasis{font-weight:bold;margin-top:6pt}
+ #ef-print .action{color:#49307d}
+}/* UAT-010. Текст задачи отделён от цветовых статусов результата. */
+.ef-theme #checkPanel .eg-notice{margin:8px 0 12px;color:#454560;font-size:14px;line-height:1.45}
+.ef-theme #checkPanel .eg-notice strong{display:block;color:#575573}
+.ef-theme #checkPanel .eg-notice strong.eg-expert{color:#ae2036}
+.ef-theme .eg-help h4{font-size:15px;line-height:1.35;color:#423272;margin:15px 0 4px}
+.ef-theme .eg-help p{margin:4px 0 9px}
+.ef-theme .eg-help .eg-conditions{margin:14px 0;border-block:1px solid #dfdaee;padding:10px 0}
+.ef-theme .eg-help summary{cursor:pointer;color:#513891;font-weight:600}
+.ef-theme .eg-help .eg-links a{min-width:0}
+.ef-theme .eg-help button{max-width:100%;white-space:normal}
